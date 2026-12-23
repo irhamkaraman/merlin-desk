@@ -1,0 +1,1 @@
+"""Local persistent memory storage."""

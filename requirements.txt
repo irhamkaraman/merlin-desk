@@ -1,0 +1,20 @@
+# Core LLM & config
+openai>=1.40.0
+python-dotenv>=1.0.1
+
+# Screen capture & image compression
+mss>=9.0.1
+Pillow>=10.4.0
+
+# Desktop UI & automation (Windows 10/11)
+PySide6-Essentials>=6.7.0
+pyautogui>=0.9.54
+pygetwindow>=0.0.9
+uiautomation>=2.0.18
+
+# Extensibility (MCP Client)
+mcp>=1.0.0
+
+# Diagnostics & testing
+psutil>=6.0.0
+pytest>=8.0.0

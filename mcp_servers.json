@@ -1,0 +1,4 @@
+{
+  "_comment": "Least-privilege default: read_only=true allows only read/list/get/search tools and blocks write/delete/exec tools.",
+  "servers": {}
+}

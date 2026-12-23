@@ -6,9 +6,12 @@ Zero status text inside the Poni: state communicated strictly through optical li
 
 from __future__ import annotations
 
+import logging
 import math
 from pathlib import Path
 from typing import Callable, Iterable
+
+_LOG = logging.getLogger(__name__)
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -152,12 +155,12 @@ def compute_notch_geometry(
     return int(x), int(y)
 
 
-ORB_ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets" / "orb"
+ORB_ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets" / "orb"
 
 
 def resolve_orb_asset_paths(assets_dir: Path | None = None) -> tuple[Path | None, Path | None, bool]:
-    """Resolve (idle_path, working_path, is_custom_override) from assets/orb/."""
-    base = Path(assets_dir) if assets_dir is not None else ORB_ASSETS_DIR
+    """Resolve absolute (idle_path, working_path, is_custom_override) from assets/orb/."""
+    base = (Path(assets_dir) if assets_dir is not None else ORB_ASSETS_DIR).resolve()
     for custom_name in ("custom_orb.gif", "custom_orb.webp"):
         custom_path = base / custom_name
         if custom_path.exists():
@@ -222,6 +225,15 @@ class _OpticalPrismaticOrb(QWidget):
         else:
             self._work_frames, self._work_delay = _load_animation_frames(work_path, decode_px=64)
 
+        if not self._idle_frames:
+            _LOG.warning("Orb idle asset failed to load from %s", idle_path)
+        else:
+            _LOG.info("Orb idle loaded: %d frames from %s", len(self._idle_frames), idle_path)
+        if not self._work_frames:
+            _LOG.warning("Orb working asset failed to load from %s", work_path)
+        else:
+            _LOG.info("Orb working loaded: %d frames from %s", len(self._work_frames), work_path)
+
         self._timer = QTimer(self)
         self._timer.setInterval(self._idle_delay if self._idle_frames else 50)
         self._timer.timeout.connect(self._tick)
@@ -278,7 +290,8 @@ class _OpticalPrismaticOrb(QWidget):
         elif self._state == "proactive":
             target_scale = 0.90 + 0.10 * (0.5 + 0.5 * math.sin(self._pulse_phase * 1.4))
         elif self._state in {"thinking", "working"}:
-            target_scale = 0.96
+            # Gentle living pulse while working (never a rotating spinner)
+            target_scale = 0.95 + 0.05 * (0.5 + 0.5 * math.sin(self._pulse_phase * 1.6))
         elif self._state == "listening":
             target_scale = 0.93
         else:
@@ -302,7 +315,7 @@ class _OpticalPrismaticOrb(QWidget):
         )
         w, h = float(self.width()), float(self.height())
         cx, cy = w / 2.0, h / 2.0
-        draw_size = min(w, h) * self._scale - (2.4 if self._timer_progress is not None else 0.6)
+        draw_size = min(w, h) * self._scale - 0.6
         draw_rect = QRectF(cx - draw_size / 2.0, cy - draw_size / 2.0, draw_size, draw_size)
 
         active = self._state in {"thinking", "working"} or self._drag_hot
@@ -318,6 +331,11 @@ class _OpticalPrismaticOrb(QWidget):
                 p.setClipPath(clip)
                 p.fillRect(draw_rect, QColor(*CORAL_ERROR, int(self._error_tint * 145)))
                 p.restore()
+            elif self._timer_progress is not None:
+                # Subtle translucent tint ring indicating active Pomodoro progress (no drawArc spinner)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(*PRISM_CYAN, int(60 + 130 * self._timer_progress)), 1.4))
+                p.drawEllipse(draw_rect.adjusted(0.8, 0.8, -0.8, -0.8))
         else:
             # Minimal dark glass sphere fallback (no spinner lines)
             g = QRadialGradient(QPointF(cx, cy), draw_size / 2.0)
@@ -327,18 +345,6 @@ class _OpticalPrismaticOrb(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(g)
             p.drawEllipse(draw_rect)
-
-        # Pomodoro progress arc strictly around outside edge when timer is active
-        if self._timer_progress is not None:
-            tr = min(w, h) / 2.0 - 1.2
-            t_rect = QRectF(cx - tr, cy - tr, tr * 2.0, tr * 2.0)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(255, 255, 255, 36), 1.3))
-            p.drawEllipse(t_rect)
-            t_pen = QPen(QColor(*PRISM_CYAN, 235), 1.5)
-            t_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(t_pen)
-            p.drawArc(t_rect, 90 * 16, int(-360.0 * 16.0 * self._timer_progress))
 
 
 class _MicroEqualizer(QWidget):

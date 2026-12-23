@@ -41,16 +41,16 @@ def _render_frame(size: int, phase: float, *, mode: str = "idle") -> Image.Image
     aa_band = 2.4 / float(size) * 2.0
     inv_half = 2.0 / float(size)
 
-    # Harmonic constants (all integer multiples of `phase` -> seamless 0..2pi loop!)
-    amp_base = 0.30 if is_work else 0.19
-    sharp_base = 7.2 if is_work else 8.8
-    intensity = 1.48 if is_work else 1.12
-    rim_boost = 1.32 if is_work else 0.96
-    rot_ang = phase if is_work else math.sin(phase) * 0.22
+    # Keep sheets undulating horizontally in BOTH modes (never rotate 360° like a spinner!)
+    amp_base = 0.28 if is_work else 0.19
+    sharp_base = 6.8 if is_work else 8.8
+    intensity = 1.56 if is_work else 1.12
+    rim_boost = 1.38 if is_work else 0.96
+    rot_ang = math.sin(phase) * 0.16 if is_work else math.sin(phase) * 0.12
     cos_r = math.cos(rot_ang)
     sin_r = math.sin(rot_ang)
     # Slow breathing pulse on sphere scale
-    breath = 1.0 + (0.024 if is_work else 0.015) * math.sin(phase * (2.0 if is_work else 1.0))
+    breath = 1.0 + (0.032 if is_work else 0.015) * math.sin(phase * (2.0 if is_work else 1.0))
     eff_r = radius * breath
 
     # Sheet palette: (R, G, B) linear glow weights

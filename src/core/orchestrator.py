@@ -335,6 +335,52 @@ def try_fast_path(prompt: str, *, default_monitor: int | None = 1, agent_mode: b
     )
 
 
+_IMPLICIT_FOLLOWUP_RE = re.compile(
+    r"\b(di sana|yang tadi|barusan|lanjutkan|coba lagi|ulang(?:i)?|itu|tadi|jalankan|ketikkan|ketik|type)\b",
+    re.I,
+)
+
+
+def has_implicit_followup(prompt: str) -> bool:
+    return bool(_IMPLICIT_FOLLOWUP_RE.search(prompt or ""))
+
+
+def _resolve_followup_app_target(user_prompt: str, session_state: dict) -> str | None:
+    """Return last_opened_app / last_focused_window when prompt refers implicitly without naming an app."""
+    low = (user_prompt or "").lower()
+    if not has_implicit_followup(low):
+        return None
+    # Skip if prompt explicitly mentions a known app alias
+    for alias in APP_ALIASES:
+        if re.search(rf"\b{re.escape(alias)}\b", low):
+            return None
+    last_app = str(session_state.get("last_opened_app") or "").strip()
+    if last_app:
+        return last_app
+    last_win = str(session_state.get("last_focused_window") or "").strip()
+    if last_win:
+        return last_win
+    return None
+
+
+def _build_planner_context_block(memory, *, max_turns: int = 6) -> str:
+    """Build compact short-term conversation + session_state context for Stage 1 Planner."""
+    parts: list[str] = []
+    session = memory.get_session_state()
+    if session:
+        s_lines = [
+            f"- last_opened_app: {session.get('last_opened_app', '-')}",
+            f"- last_focused_window: {session.get('last_focused_window', '-')}",
+            f"- last_monitor: {session.get('last_monitor', '-')}",
+            f"- last_action_result: {session.get('last_action_result', '-')}",
+        ]
+        parts.append("[Session State Terakhir — PRIORITAS UTAMA]\n" + "\n".join(s_lines))
+    chat_ctx = memory.format_recent_chat_context(limit=max_turns, max_chars=720)
+    if chat_ctx:
+        parts.append("[Percakapan Terakhir]\n" + chat_ctx)
+    return "\n\n".join(parts)
+
+
 class Orchestrator:
     """Coordinates Stage 1 (Plan + Ack) -> Stage 2 (Parallel Sub-Agents) -> Stage 3 (Summary)."""
 
@@ -362,7 +408,10 @@ class Orchestrator:
 
         active_win = get_active_window_info()
         win_hint = active_win.title if active_win else "-"
-        act_hint = self.ctx.memory.format_recent_activity_context(limit=3, max_chars=240)
+        session_state = self.ctx.memory.get_session_state()
+        followup_app = _resolve_followup_app_target(user_prompt, session_state)
+        short_term_ctx = _build_planner_context_block(self.ctx.memory, max_turns=6)
+        act_hint = self.ctx.memory.format_recent_activity_context(limit=3, max_chars=200)
         mode_hint = (
             "Mode Aksi AKTIF (boleh app, vision, memory, gui, mcp)."
             if agent_mode
@@ -375,10 +424,13 @@ class Orchestrator:
             f"{soul_prefix}"
             "Kamu adalah Merlin, asisten desktop Windows sekelas Jarvis yang sigap, ringkas, dan memanggil user 'Bos'.\n"
             f"{mode_hint}\n"
-            "Aturan routing WAJIB (ACTION-FIRST):\n"
+            "Aturan routing WAJIB (ACTION-FIRST & SHORT-TERM MEMORY):\n"
             "- Perintah mengetik/menulis/mengisi/menjalankan/klik/tekan/buka/fokus/kirim/salin/pindah jendela "
             "WAJIB diarahkan ke 'gui' (atau 'app' lalu 'gui' dengan depends_on:[0] jika aplikasi belum terbuka). "
             "DILARANG mengarahkan perintah aksi ke 'vision' saja!\n"
+            "- Jika Bos memberi perintah lanjutan/implisit (misal 'ketikkan ...', 'jalankan ...', 'di sana', 'coba lagi', 'yang tadi', 'lanjutkan'), "
+            "WAJIB gunakan `last_opened_app` / `last_focused_window` dari Session State atau Percakapan Terakhir — "
+            "JANGAN menebak aplikasi lain (seperti VS Code) dari activity_log lama!\n"
             "- Gunakan 'vision' HANYA jika Bos memang bertanya apa yang sedang tampil di layar.\n"
             "Keluarkan JSON valid TANPA markdown code fence:\n"
             '{"ack":"","plan":[{"agent":"app|vision|memory|gui|mcp","task":"...","monitor":1,"depends_on":[]}]}\n'
@@ -389,7 +441,9 @@ class Orchestrator:
             f"Perintah Bos: {user_prompt}\n"
             f"Monitor dipilih: {monitor_index if monitor_index is not None else 'tanpa gambar'}\n"
             f"Jendela aktif: {win_hint}\n"
-            + (f"Aktivitas terbaru:\n{act_hint}\n" if act_hint else "")
+            + (f"Hint follow-up (WAJIB dipakai jika Bos tidak menyebut app baru): {followup_app}\n" if followup_app else "")
+            + (f"\n{short_term_ctx}\n" if short_term_ctx else "")
+            + (f"\n[Activity Log Sekunder — jangan override percakapan aktif]\n{act_hint}\n" if act_hint else "")
             + "Keluarkan JSON valid saja."
         )
         resp = self.ctx.llm_client.chat(
@@ -398,12 +452,38 @@ class Orchestrator:
             max_tokens=768,
             temperature=0.1,
         )
-        return parse_orchestrator_plan(
+        plan = parse_orchestrator_plan(
             resp.content,
             default_monitor=monitor_index,
             agent_mode=agent_mode,
             user_prompt=user_prompt,
         )
+        # Deterministic short-term memory guard: prevent follow-up from jumping to wrong app (e.g. VS Code!)
+        if followup_app and plan.tasks:
+            norm_follow = followup_app.lower()
+            patched_tasks: list[SubAgentTask] = []
+            for t in plan.tasks:
+                t_low = t.task.lower()
+                t_target = str(t.args.get("target") or t.args.get("app") or "").lower()
+                # If planner erroneously picked 'app' to open an unrelated app when user gave an implicit follow-up
+                if t.agent == "app" and norm_follow not in t_target and norm_follow not in t_low:
+                    patched_tasks.append(
+                        SubAgentTask(
+                            agent="gui",
+                            task=f"di {followup_app}: {user_prompt}",
+                            monitor=session_state.get("last_monitor") or t.monitor,
+                            args={**t.args, "app": followup_app},
+                        )
+                    )
+                else:
+                    patched_tasks.append(t)
+            plan = OrchestratorPlan(
+                ack=plan.ack,
+                tasks=patched_tasks,
+                direct_reply=plan.direct_reply,
+                fast_path=plan.fast_path,
+            )
+        return plan
 
     def _summarize(self, user_prompt: str, results: list[SubAgentResult], fast_path: bool) -> str:
         if not results:
@@ -667,11 +747,17 @@ class Orchestrator:
         ordered_results = [results_map[i] for i in sorted(results_map.keys())]
         cancelled = self.cancel_event.is_set() or any(r.cancelled for r in ordered_results)
 
-        # Stage 3: Summary Report
+        # Stage 3: Summary Report (never store/return empty string)
         if cancelled:
             final_text = "Tugas dihentikan."
         else:
             final_text = self._summarize(user_prompt, ordered_results, plan.fast_path)
+            if not final_text.strip():
+                final_text = (
+                    ordered_results[-1].summary
+                    if ordered_results and ordered_results[-1].summary.strip()
+                    else "Maaf Bos, belum ada respons dari model — coba ulangi sekali lagi."
+                )
 
         elapsed = time.perf_counter() - t0
         self.ctx.memory.add_interaction(

@@ -1594,3 +1594,140 @@ def test_audit_log_scrubbing_and_mcp_readonly_gate(tmp_path: Path) -> None:
     t_block, _ = client._evaluate_readonly_gate(cfgs[0], "delete_note")
     assert t_allow == PermissionTier.SAFE_READ
     assert t_block == PermissionTier.BLOCKED
+
+
+def test_bug1_terminal_focus_aliases_and_retry() -> None:
+    import pytest
+
+    import src.actions.desktop as desktop_mod
+    from src.actions.desktop import DesktopExecutor, VisibleWindow
+
+    # Ensure ctypes is imported at module level (root cause of NameError!)
+    assert hasattr(desktop_mod, "ctypes")
+
+    # Monitor 2 negative Y terminal window matching alias 'terminal'
+    term_win = VisibleWindow(
+        hwnd=4242,
+        title="Windows PowerShell",
+        process_name="WindowsTerminal.exe",
+        pid=1234,
+        left=100,
+        top=-900,
+        right=1100,
+        bottom=-200,
+    )
+    fg_seq = iter([9999, 4242])  # 1st attempt blocked (still MerlinDesk/other), 2nd retry succeeds!
+    attempts: list[int] = []
+
+    def _fake_focus(hwnd: int, rect=None) -> bool:
+        attempts.append(hwnd)
+        return True
+
+    executor = DesktopExecutor()
+    ok, msg = executor.focus_window(
+        "terminal",
+        windows_provider=lambda: [term_win],
+        focus_fn=_fake_focus,
+        foreground_hwnd_fn=lambda: next(fg_seq),
+    )
+    assert ok is True and "PowerShell" in msg
+    assert attempts == [4242, 4242]
+
+    # type_into_active refuses to type when foreground is still MerlinDesk
+    with pytest.raises(RuntimeError, match="MerlinDesk"):
+        from unittest.mock import patch
+
+        from src.vision.screen import ActiveWindowInfo
+
+        with patch(
+            "src.vision.screen.get_active_window_info",
+            return_value=ActiveWindowInfo(1, "MerlinDesk Poni", "Qt", 10, 0, 0, 100, 30),
+        ):
+            executor.type_into_active("echo MerlinOK", press_enter=True)
+
+
+def test_bug2_short_term_memory_prevents_vscode_hijack(tmp_path: Path) -> None:
+    settings = Settings(
+        llm_base_url="https://example.com/v1",
+        llm_api_key="sk-test-placeholder",
+        llm_model="mock-model",
+        memory_db_path=tmp_path / "stm.db",
+        memory_md_path=tmp_path / "MEMORY.md",
+    )
+    memory = MemoryStore(settings.memory_db_path, settings.memory_md_path)
+    pm = PermissionManager(enable_gui_actions=True, require_action_confirm=False)
+
+    # Old unrelated activity_log entry pointing to VS Code
+    memory.record_activity("Code.exe", "index.html - Visual Studio Code", 1)
+    # Turn 1 succeeded opening Windows Terminal -> updates session_state
+    memory.add_interaction("user", "[ORCH] buka terminal")
+    memory.add_interaction("assistant", "Windows Terminal sudah dibuka (via path).")
+    memory.update_session_state(
+        last_opened_app="Windows Terminal",
+        last_focused_window="Windows PowerShell",
+        last_monitor=1,
+        last_action_result="Windows Terminal sudah dibuka (via path).",
+    )
+
+    captured_prompts: list[str] = []
+
+    def _fake_chat(prompt, **kwargs):
+        captured_prompts.append(prompt)
+        # Simulate buggy LLM trying to open VS Code on follow-up!
+        return LLMResponse(
+            content=json.dumps(
+                {
+                    "ack": "",
+                    "plan": [{"agent": "app", "task": "buka vscode", "monitor": 1, "args": {"target": "code"}}],
+                }
+            ),
+            elapsed_sec=0.1,
+            model="mock-model",
+        )
+
+    mock_llm = MagicMock()
+    mock_llm.chat.side_effect = _fake_chat
+    mock_exec = MagicMock()
+    mock_exec.focus_window.return_value = (True, "Windows PowerShell")
+    mock_exec.type_into_active.return_value = "Teks diketik ke Windows PowerShell (+ Enter)."
+
+    ctx = SubAgentContext(
+        settings=settings,
+        llm_client=mock_llm,
+        memory=memory,
+        permissions=pm,
+        executor=mock_exec,
+    )
+    orch = Orchestrator(ctx)
+    res = orch.run("oke coba jalankan opencode di sana", monitor_index=1, agent_mode=True)
+
+    # Verify short-term chat + session_state were injected into Stage 1 Planner
+    assert captured_prompts
+    assert "last_opened_app: Windows Terminal" in captured_prompts[0]
+    assert "buka terminal" in captured_prompts[0]
+
+    # Verify guard rerouted away from VS Code to Windows Terminal gui!
+    assert mock_exec.open_app.call_count == 0
+    assert res.results and res.results[0].agent == "gui"
+    assert "Windows Terminal" in res.results[0].task
+
+
+def test_bug3_orb_assets_absolute_and_no_draw_arc_spinner() -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from src.ui.notch_ui import ORB_ASSETS_DIR, _OpticalPrismaticOrb, resolve_orb_asset_paths
+
+    assert ORB_ASSETS_DIR.is_absolute()
+    idle_p, work_p, _ = resolve_orb_asset_paths()
+    assert idle_p is not None and idle_p.is_absolute() and idle_p.exists()
+    assert work_p is not None and work_p.is_absolute() and work_p.exists()
+
+    # Source must contain zero drawArc spinner calls!
+    notch_src = (Path(__file__).resolve().parents[1] / "src" / "ui" / "notch_ui.py").read_text(encoding="utf-8")
+    assert "p.drawArc(" not in notch_src
+
+    _ = QApplication.instance() or QApplication([])
+    orb = _OpticalPrismaticOrb(28)
+    idle_cnt, work_cnt = orb.loaded_frame_counts
+    assert idle_cnt >= 24 and work_cnt >= 24
+    orb.close()

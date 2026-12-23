@@ -462,6 +462,56 @@ class MemoryStore:
         return text
 
     # ------------------------------------------------------------------
+    # Short-term session state & recent conversation context (Planner)
+    # ------------------------------------------------------------------
+    def get_session_state(self) -> dict[str, Any]:
+        raw = self.get_state("session_state", {})
+        if not isinstance(raw, dict):
+            return {}
+        return dict(raw)
+
+    def update_session_state(
+        self,
+        *,
+        last_opened_app: str | None = None,
+        last_focused_window: str | None = None,
+        last_monitor: int | None = None,
+        last_action_result: str | None = None,
+    ) -> dict[str, Any]:
+        cur = self.get_session_state()
+        if last_opened_app is not None and last_opened_app.strip():
+            cur["last_opened_app"] = last_opened_app.strip()
+        if last_focused_window is not None and last_focused_window.strip():
+            cur["last_focused_window"] = last_focused_window.strip()[:80]
+        if last_monitor is not None:
+            cur["last_monitor"] = int(last_monitor)
+        if last_action_result is not None and last_action_result.strip():
+            cur["last_action_result"] = last_action_result.strip()[:160]
+        self.set_state("session_state", cur)
+        return cur
+
+    def format_recent_chat_context(self, *, limit: int = 6, max_chars: int = 720) -> str:
+        """Format last N user/assistant turns for Stage 1 short-term planner memory."""
+        entries = self.get_recent(limit=limit)
+        if not entries:
+            return ""
+        lines: list[str] = []
+        for e in entries:
+            if e.role not in {"user", "assistant"}:
+                continue
+            txt = e.content.replace("[ORCH] ", "").strip()
+            if not txt:
+                continue
+            if len(txt) > 130:
+                txt = txt[:127] + "..."
+            label = "Bos" if e.role == "user" else "Merlin"
+            lines.append(f"- {label}: {txt}")
+        out = "\n".join(lines[-limit:])
+        if len(out) > max_chars:
+            out = out[-max_chars:].lstrip()
+        return out
+
+    # ------------------------------------------------------------------
     # Persistent UI/app state
     # ------------------------------------------------------------------
     def set_state(self, key: str, value: Any) -> None:

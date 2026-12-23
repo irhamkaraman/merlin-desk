@@ -238,6 +238,12 @@ class AppSubAgent:
             out = self.ctx.executor.open_app(target, cancel_event=cancel_event)
             self.ctx.permissions.run_after_hooks("open_app", {"target": target}, out)
             self.ctx.memory.record_audit("app", "open_app", target, audit_decision, "OK", out)
+            self.ctx.memory.update_session_state(
+                last_opened_app=display,
+                last_focused_window=display,
+                last_monitor=spec.monitor,
+                last_action_result=out,
+            )
             return SubAgentResult(
                 self.name, spec.task, True, out, time.perf_counter() - t0
             )
@@ -432,7 +438,7 @@ class GuiSubAgent:
                 else:
                     gui_dec = "ALLOWED"
 
-                # Step 1: Real focus_window (auto-open app if not open yet)
+                # Step 1: Real focus_window (+ 1x retry + auto-open app if not open yet)
                 self.ctx.emit_progress(f"Fokus ke {display_app}...")
                 focused, focus_msg = self.ctx.executor.focus_window(
                     app_name, cancel_event=cancel_event
@@ -446,6 +452,16 @@ class GuiSubAgent:
                         app_name, cancel_event=cancel_event
                     )
                 if not focused:
+                    # 1x final focus retry before failing
+                    self.ctx.emit_progress(f"Ulang fokus ke {display_app}...")
+                    time.sleep(0.18)
+                    focused, focus_msg = self.ctx.executor.focus_window(
+                        app_name, cancel_event=cancel_event
+                    )
+                if not focused:
+                    self.ctx.memory.record_audit(
+                        "gui", "focus_window", display_app, gui_dec, "ERROR", focus_msg
+                    )
                     return SubAgentResult(
                         self.name,
                         spec.task,
@@ -462,6 +478,12 @@ class GuiSubAgent:
                 )
                 self.ctx.permissions.run_after_hooks("type_into_active", {"app": display_app, "text": text_to_type}, out)
                 self.ctx.memory.record_audit("gui", "type_into_active", display_app, gui_dec, "OK", text_to_type)
+                self.ctx.memory.update_session_state(
+                    last_focused_window=focus_msg or display_app,
+                    last_opened_app=display_app,
+                    last_monitor=spec.monitor,
+                    last_action_result=out,
+                )
                 enter_note = " dan ditekan Enter" if press_enter else ""
                 return SubAgentResult(
                     self.name,
@@ -540,6 +562,7 @@ class GuiSubAgent:
         except ActionCancelledError:
             return SubAgentResult(self.name, spec.task, False, "Dibatalkan.", time.perf_counter() - t0, cancelled=True)
         except Exception as exc:
+            self.ctx.memory.record_audit("gui", "gui_task", spec.task, "ALLOWED", "ERROR", f"{type(exc).__name__}: {exc}")
             return SubAgentResult(
                 self.name, spec.task, False, f"Gagal aksi GUI: {type(exc).__name__}: {exc}", time.perf_counter() - t0
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import io
 import math
 import os
@@ -116,10 +117,13 @@ _MERLIN_TITLES: frozenset[str] = frozenset(
     {"MerlinDesk Poni", "MerlinDesk Bubble", "MerlinDesk Orb", "MerlinDesk Chat"}
 )
 _WINDOW_ALIASES: dict[str, tuple[str, ...]] = {
-    "powershell": ("powershell", "pwsh", "windows powershell"),
-    "terminal": ("windowsterminal", "terminal", "powershell", "pwsh", "cmd"),
-    "windows terminal": ("windowsterminal", "windows terminal", "powershell"),
-    "cmd": ("cmd.exe", "command prompt"),
+    "powershell": ("powershell.exe", "pwsh.exe", "windowsterminal.exe", "windows powershell", "powershell", "terminal"),
+    "pwsh": ("pwsh.exe", "powershell.exe", "windowsterminal.exe", "powershell"),
+    "terminal": ("windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "windows powershell", "powershell", "command prompt", "terminal"),
+    "windows terminal": ("windowsterminal.exe", "windows terminal", "windows powershell", "powershell.exe", "pwsh.exe"),
+    "wt": ("windowsterminal.exe", "windows terminal", "windows powershell", "powershell.exe"),
+    "cmd": ("cmd.exe", "command prompt", "windowsterminal.exe"),
+    "command prompt": ("cmd.exe", "command prompt", "windowsterminal.exe"),
     "notepad": ("notepad", "catatan"),
     "chrome": ("chrome", "google chrome"),
     "browser": ("chrome", "msedge", "brave", "firefox"),
@@ -128,6 +132,15 @@ _WINDOW_ALIASES: dict[str, tuple[str, ...]] = {
     "vs code": ("code.exe", "visual studio code"),
     "explorer": ("explorer.exe", "file explorer"),
 }
+
+_TERMINAL_HINTS: tuple[str, ...] = (
+    "windowsterminal", "windows powershell", "powershell", "pwsh", "command prompt", "cmd.exe", "terminal",
+)
+
+
+def _is_terminal_window(title: str, process_name: str = "") -> bool:
+    comb = f"{process_name} {title}".lower()
+    return any(h in comb for h in _TERMINAL_HINTS)
 
 
 @dataclass(frozen=True)
@@ -195,11 +208,10 @@ def list_visible_windows() -> list[VisibleWindow]:
     return results
 
 
-def _bring_hwnd_to_front(hwnd: int) -> bool:
-    """Restore if minimized and focus a Windows HWND cleanly (with AttachThreadInput fallback)."""
+def _bring_hwnd_to_front(hwnd: int, rect: tuple[int, int, int, int] | None = None) -> bool:
+    """Restore if minimized and focus a Windows HWND cleanly with AttachThreadInput + click fallback."""
     if sys.platform != "win32" or not hwnd:
         return False
-    from ctypes import wintypes
 
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
@@ -207,12 +219,13 @@ def _bring_hwnd_to_front(hwnd: int) -> bool:
 
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
+        time.sleep(0.08)
     user32.BringWindowToTop(hwnd)
     user32.SetForegroundWindow(hwnd)
     if int(user32.GetForegroundWindow()) == int(hwnd):
         return True
 
-    # Fallback via AttachThreadInput so Windows allows foreground switch
+    # Fallback 1: AttachThreadInput so Windows allows foreground switch after clicking Bubble/Poni
     fg_hwnd = user32.GetForegroundWindow()
     cur_tid = kernel32.GetCurrentThreadId()
     fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
@@ -225,6 +238,7 @@ def _bring_hwnd_to_front(hwnd: int) -> bool:
             attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
         if target_tid and target_tid != cur_tid:
             attached_tgt = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
+        user32.BringWindowToTop(hwnd)
         user32.SetForegroundWindow(hwnd)
         user32.SetFocus(hwnd)
     finally:
@@ -232,6 +246,23 @@ def _bring_hwnd_to_front(hwnd: int) -> bool:
             user32.AttachThreadInput(cur_tid, fg_tid, False)
         if attached_tgt:
             user32.AttachThreadInput(cur_tid, target_tid, False)
+
+    if int(user32.GetForegroundWindow()) == int(hwnd):
+        return True
+
+    # Fallback 2: Safe center click inside target window rect (supports negative Y on Monitor 2)
+    if rect is not None:
+        left, top, right, bottom = rect
+        if right - left > 40 and bottom - top > 40:
+            cx = (left + right) // 2
+            cy = (top + bottom) // 2
+            try:
+                orig = pyautogui.position()
+                pyautogui.click(x=cx, y=cy, button="left")
+                time.sleep(0.08)
+                pyautogui.moveTo(orig.x, orig.y, duration=0.02)
+            except Exception:
+                pass
 
     return int(user32.GetForegroundWindow()) == int(hwnd)
 
@@ -824,10 +855,11 @@ class DesktopExecutor:
         app_or_title: str,
         *,
         windows_provider: Callable[[], list[VisibleWindow]] | None = None,
-        focus_fn: Callable[[int], bool] | None = None,
+        focus_fn: Callable[..., bool] | None = None,
+        foreground_hwnd_fn: Callable[[], int] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> tuple[bool, str]:
-        """Find a window across both monitors by process/title and bring it to foreground."""
+        """Find a window across both monitors by process/title and verify foreground focus."""
         if cancel_event and cancel_event.is_set():
             raise ActionCancelledError("Aksi dibatalkan oleh pengguna.")
         query = (app_or_title or "").strip().lower()
@@ -859,19 +891,42 @@ class DesktopExecutor:
         if best is None:
             return False, f"Jendela '{app_or_title}' belum terbuka."
 
-        switcher = focus_fn or _bring_hwnd_to_front
-        switcher(best.hwnd)
-        time.sleep(0.20)
-        return True, best.title
+        rect = (best.left, best.top, best.right, best.bottom)
+
+        def _do_focus() -> bool:
+            if focus_fn is not None:
+                try:
+                    ok = bool(focus_fn(best.hwnd, rect))
+                except TypeError:
+                    ok = bool(focus_fn(best.hwnd))
+            else:
+                ok = _bring_hwnd_to_front(best.hwnd, rect=rect)
+            time.sleep(0.18)
+            if foreground_hwnd_fn is not None:
+                return int(foreground_hwnd_fn()) == int(best.hwnd)
+            if focus_fn is not None:
+                return ok
+            if sys.platform == "win32":
+                return int(ctypes.windll.user32.GetForegroundWindow()) == int(best.hwnd)
+            return ok
+
+        # Attempt 1 + 1x automatic retry if Windows initially blocks focus
+        if _do_focus():
+            return True, best.title
+        time.sleep(0.12)
+        if _do_focus():
+            return True, best.title
+        return False, f"Gagal mengarahkan fokus ke '{best.title}' (foreground bukan target)."
 
     def type_into_active(
         self,
         text: str,
         *,
         press_enter: bool = False,
+        prefer_paste: bool = True,
         cancel_event: threading.Event | None = None,
     ) -> str:
-        """Type text safely into the currently focused non-MerlinDesk window."""
+        """Type text reliably via clipboard paste (Ctrl+V / Shift+Insert fallback) into non-Merlin window."""
         if cancel_event and cancel_event.is_set():
             raise ActionCancelledError("Aksi dibatalkan oleh pengguna.")
 
@@ -881,24 +936,37 @@ class DesktopExecutor:
         if win and win.title.strip() in _MERLIN_TITLES:
             raise RuntimeError("Target fokus masih jendela MerlinDesk sendiri — pindah fokus dulu.")
 
-        if text.isascii() and len(text) <= 16:
-            pyautogui.write(text, interval=0.015)
-        else:
+        win_title = win.title if win else ""
+        is_term = _is_terminal_window(win_title, win.class_name if win else "")
+
+        if prefer_paste or is_term or not text.isascii() or len(text) > 16:
             prev_clip = None
             try:
                 prev_clip = pyperclip.paste()
             except Exception:
                 pass
-            pyperclip.copy(text)
-            pyautogui.hotkey("ctrl", "v")
-            time.sleep(0.10)
-            if prev_clip is not None:
-                try:
-                    pyperclip.copy(prev_clip)
-                except Exception:
-                    pass
-        if press_enter:
-            pyautogui.press("enter")
+            try:
+                pyperclip.copy(text)
+                time.sleep(0.03)
+                # Verify foreground is still NOT MerlinDesk right before sending Ctrl+V
+                cur_win = get_active_window_info()
+                if cur_win and cur_win.title.strip() in _MERLIN_TITLES:
+                    raise RuntimeError("Fokus berpindah ke MerlinDesk sebelum paste — dibatalkan.")
+                pyautogui.hotkey("ctrl", "v")
+                time.sleep(0.10)
+                if press_enter:
+                    pyautogui.press("enter")
+            finally:
+                if prev_clip is not None:
+                    try:
+                        time.sleep(0.05)
+                        pyperclip.copy(prev_clip)
+                    except Exception:
+                        pass
+        else:
+            pyautogui.write(text, interval=0.015)
+            if press_enter:
+                pyautogui.press("enter")
 
         after = get_active_window_info()
         win_name = after.title[:40] if after and after.title else "jendela aktif"

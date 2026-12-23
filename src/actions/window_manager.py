@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import re
 import sys
+import time
 from ctypes import wintypes
 from typing import Any, Callable
 
@@ -20,6 +21,7 @@ _SW_RESTORE = 9
 _SW_MAXIMIZE = 3
 _SWP_NOZORDER = 0x0004
 _SWP_SHOWWINDOW = 0x0040
+_WM_CLOSE = 0x0010
 
 
 class _MONITORINFO(ctypes.Structure):
@@ -205,6 +207,94 @@ def tile_two_windows(
     return True, f"Split {app_a} (kiri) & {app_b} (kanan) di Monitor {mon.index}."
 
 
+def _find_matching_windows(
+    app_or_title: str,
+    windows: list[VisibleWindow],
+) -> list[VisibleWindow]:
+    """Return all visible windows matching app/alias (excludes MerlinDesk overlays)."""
+    query = (app_or_title or "").strip().lower()
+    if not query:
+        return []
+    tokens = list(_WINDOW_ALIASES.get(query, (query,)))
+    if query not in tokens:
+        tokens.insert(0, query)
+
+    scored: list[tuple[int, VisibleWindow]] = []
+    for w in windows:
+        tl = w.title.lower()
+        pl = w.process_name.lower()
+        best_s = 0
+        for idx, tok in enumerate(tokens):
+            score = 0
+            if tok == pl or f"{tok}.exe" == pl:
+                score = 100 - idx
+            elif tok in pl:
+                score = 80 - idx
+            elif tok in tl:
+                score = 70 - idx
+            if score > best_s:
+                best_s = score
+        if best_s > 0:
+            scored.append((best_s, w))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [w for _, w in scored]
+
+
+def close_window(
+    app_or_title: str,
+    *,
+    close_all: bool = True,
+    windows_provider: Callable[[], list[VisibleWindow]] | None = None,
+    post_close_fn: Callable[[int], bool] | None = None,
+    is_window_fn: Callable[[int], bool] | None = None,
+    verify_timeout_sec: float = 1.0,
+) -> tuple[bool, str]:
+    """Gracefully close matching window(s) via Win32 WM_CLOSE and verify closure."""
+    windows = (windows_provider or list_visible_windows)()
+    matches = _find_matching_windows(app_or_title, windows)
+    if not matches:
+        return False, f"Tidak ada jendela '{app_or_title}' yang sedang terbuka."
+
+    targets = matches if close_all else matches[:1]
+
+    def _default_post_close(hwnd: int) -> bool:
+        if sys.platform != "win32":
+            return False
+        return bool(ctypes.windll.user32.PostMessageW(int(hwnd), _WM_CLOSE, 0, 0))
+
+    def _default_is_window(hwnd: int) -> bool:
+        if sys.platform != "win32":
+            return False
+        return bool(ctypes.windll.user32.IsWindow(int(hwnd)))
+
+    sender = post_close_fn or _default_post_close
+    checker = is_window_fn or _default_is_window
+
+    sent_targets: list[VisibleWindow] = []
+    for w in targets:
+        if sender(w.hwnd):
+            sent_targets.append(w)
+
+    if not sent_targets:
+        return False, f"Gagal mengirim perintah tutup ke '{app_or_title}'."
+
+    deadline = time.monotonic() + max(0.0, float(verify_timeout_sec))
+    while time.monotonic() < deadline:
+        if all(not checker(w.hwnd) for w in sent_targets):
+            break
+        time.sleep(0.10)
+
+    closed_count = sum(1 for w in sent_targets if not checker(w.hwnd))
+    still_open = len(sent_targets) - closed_count
+    label = sent_targets[0].title[:36] if len(sent_targets) == 1 else f"{len(sent_targets)} jendela {app_or_title}"
+
+    if closed_count > 0 and still_open == 0:
+        return True, f"Beres Bos, {label} sudah ditutup."
+    if closed_count > 0:
+        return True, f"{closed_count} jendela {app_or_title} ditutup ({still_open} masih terbuka/menunggu konfirmasi)."
+    return False, f"Perintah tutup sudah dikirim ke {label}, tapi jendela masih terbuka (mungkin ada konfirmasi tutup)."
+
+
 _SPLIT_RE = re.compile(
     r"^\s*(?:tolong\s+)?(?:split|bagi dua|tile)\s+([a-zA-Z0-9 ._-]+?)\s+(?:kiri|left)?\s*(?:dan|&|and)\s+([a-zA-Z0-9 ._-]+?)\s*(?:kanan|right)?(?:\s+(?:di|ke)\s+(monitor\s*[12]|layar\s*atas|layar\s*bawah))?\s*[.!?]*$",
     re.I,
@@ -230,11 +320,44 @@ def _parse_mon_token(token: str | None) -> int | None:
     return None
 
 
+_CLOSE_RE = re.compile(
+    r"^\s*(?:tolong\s+|merlin\s+|coba\s+)?(?:tutup(?:kan)?|close|matikan)\s+"
+    r"(?:semua\s+|jendela\s+)?([a-zA-Z0-9 ._-]+?)"
+    r"(?:\s+yang\s+(?:sedang\s+)?terbuka|\s+yang\s+aktif|\s+di\s+(?:monitor\s*[12]|layar\s*atas|layar\s*bawah))?"
+    r"\s*[.!?]*$",
+    re.I,
+)
+
+
 def parse_window_command(prompt: str) -> tuple[str, dict[str, Any]] | None:
-    """Parse fast-path 0-token window arrangement commands."""
+    """Parse fast-path 0-token window arrangement & close commands."""
     raw = (prompt or "").strip()
     if not raw:
         return None
+
+    # Skip compound commands (e.g. "tutup vscode lalu jalankan opencode di terminal")
+    if any(kw in raw.lower() for kw in (" lalu ", " terus ", " kemudian ", " sama ", " dan ")):
+        pass
+    else:
+        mc = _CLOSE_RE.match(raw)
+        if mc:
+            target = mc.group(1).strip()
+            low_t = target.lower()
+            if low_t and low_t not in {"merlin", "merlindesk", "poni", "bubble", "aplikasi"}:
+                # Normalize friendly aliases ("terimal" typo handled cleanly too!)
+                if low_t in {"terimal", "terimnal", "terminalnya"}:
+                    target = "terminal"
+                elif low_t in {"vscodenya"}:
+                    target = "vscode"
+                elif low_t in {"chromenya"}:
+                    target = "chrome"
+                return (
+                    "close_window",
+                    {
+                        "app_or_title": target,
+                        "close_all": True,
+                    },
+                )
 
     m = _SPLIT_RE.match(raw)
     if m:

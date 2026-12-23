@@ -680,6 +680,8 @@ def build_action_preview(
         summary = f"Tekan hotkey: {combo}"
     elif tool_name == "open_app":
         summary = f"Buka aplikasi/target: {args.get('target', '')}"
+    elif tool_name == "close_window":
+        summary = f"Tutup jendela: {args.get('app_or_title', '')}"
     elif tool_name == "memory_save":
         fact = str(args.get("fact", ""))
         preview_fact = fact if len(fact) <= 90 else fact[:87] + "..."

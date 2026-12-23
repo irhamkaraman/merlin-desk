@@ -1809,3 +1809,75 @@ def test_qa_config_paths_always_absolute(monkeypatch, tmp_path: Path) -> None:
     idle_p, work_p, _ = resolve_orb_asset_paths()
     assert idle_p is not None and idle_p.is_absolute() and idle_p.exists()
     assert work_p is not None and work_p.is_absolute() and work_p.exists()
+
+
+def test_close_window_parser_and_graceful_wm_close() -> None:
+    from src.actions.desktop import VisibleWindow
+    from src.actions.window_manager import close_window, parse_window_command
+
+    assert parse_window_command("tutup terminal yang sedang terbuka") == (
+        "close_window",
+        {"app_or_title": "terminal", "close_all": True},
+    )
+    assert parse_window_command("tutup terminal yang terbuka") == (
+        "close_window",
+        {"app_or_title": "terminal", "close_all": True},
+    )
+    assert parse_window_command("tutup vscode") == (
+        "close_window",
+        {"app_or_title": "vscode", "close_all": True},
+    )
+    # Never allow closing MerlinDesk itself
+    assert parse_window_command("tutup merlindesk") is None
+
+    win = VisibleWindow(777, "Windows PowerShell", "WindowsTerminal.exe", 999, 100, -800, 900, -100)
+    sent: list[int] = []
+    alive = {777: True}
+
+    def _send(hwnd: int) -> bool:
+        sent.append(hwnd)
+        alive[hwnd] = False
+        return True
+
+    ok, msg = close_window(
+        "terminal",
+        windows_provider=lambda: [win],
+        post_close_fn=_send,
+        is_window_fn=lambda h: alive.get(h, False),
+        verify_timeout_sec=0.3,
+    )
+    assert ok is True
+    assert sent == [777]
+    assert "sudah ditutup" in msg
+
+    pm = PermissionManager(enable_gui_actions=True, require_action_confirm=True)
+    dec = pm.evaluate("close_window", {"app_or_title": "terminal"})
+    assert dec.tier == PermissionTier.CONFIRM and dec.needs_confirmation is True
+
+
+def test_orchestrator_never_returns_silent_empty_reply(tmp_path: Path) -> None:
+    settings = Settings(
+        llm_base_url="https://example.com/v1",
+        llm_api_key="sk-test-placeholder",
+        llm_model="mock-model",
+        memory_db_path=tmp_path / "empty.db",
+        memory_md_path=tmp_path / "MEMORY.md",
+    )
+    memory = MemoryStore(settings.memory_db_path, settings.memory_md_path)
+    pm = PermissionManager(enable_gui_actions=True, require_action_confirm=False)
+    mock_llm = MagicMock()
+    # Both initial call and retry return empty content (simulating exhausted reasoning_tokens)
+    mock_llm.chat.return_value = LLMResponse(
+        content="", elapsed_sec=0.2, model="mock-model", finish_reason="length"
+    )
+    ctx = SubAgentContext(
+        settings=settings,
+        llm_client=mock_llm,
+        memory=memory,
+        permissions=pm,
+    )
+    orch = Orchestrator(ctx)
+    res = orch.run("coba bantu hal abstrak dong", monitor_index=1, agent_mode=True)
+    assert res.final_text.strip() != ""
+    assert "belum ada respons" in res.final_text
+    assert mock_llm.chat.call_count == 2  # verified 1x retry happened!

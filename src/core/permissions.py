@@ -35,6 +35,7 @@ CONFIRM_TOOLS: frozenset[str] = frozenset(
         "press_hotkey",
         "scroll_at",
         "open_app",
+        "close_window",
         "run_shell_command",
         "memory_save",
         "memory_forget",

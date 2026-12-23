@@ -806,7 +806,8 @@ def run_gui() -> int:
             notch.set_busy(False, active_tasks=0)
             if res.cancelled:
                 notch.set_state("error", auto_reset_error_ms=2200)
-            bubble.show_final(res.final_text, elapsed_sec=res.elapsed_sec, is_error=res.cancelled)
+            final_msg = (res.final_text or "").strip() or "Maaf Bos, belum ada respons dari Merlin — coba ulangi ya."
+            bubble.show_final(final_msg, elapsed_sec=res.elapsed_sec, is_error=res.cancelled or not res.final_text.strip())
 
         def _on_fail(err: str) -> None:
             running_agents.clear()

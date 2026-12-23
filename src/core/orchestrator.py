@@ -23,6 +23,7 @@ from src.actions.system_control import (
     set_brightness,
 )
 from src.actions.window_manager import (
+    close_window,
     move_window_to_monitor,
     parse_window_command,
     snap_window,
@@ -61,7 +62,7 @@ _JSON_OBJ_RE = re.compile(r"\{[\s\S]*\}")
 _VALID_AGENTS: frozenset[str] = frozenset({"app", "vision", "memory", "gui", "mcp"})
 
 _ACTION_INTENT_RE = re.compile(
-    r"\b(ketikkan|ketik|tuliskan|tulis|isikan|isi|jalankan|eksekusi|klik|tekan|buka|bukakan|cari|carikan|kirim|salin|copy|paste|pindah|fokus|type|write|click|press|run|open|launch)\b",
+    r"\b(ketikkan|ketik|tuliskan|tulis|isikan|isi|jalankan|eksekusi|klik|tekan|buka|bukakan|tutup|tutupkan|close|cari|carikan|kirim|salin|copy|paste|pindah|fokus|type|write|click|press|run|open|launch)\b",
     re.I,
 )
 _SCREEN_QUERY_RE = re.compile(
@@ -500,7 +501,7 @@ class Orchestrator:
         resp = self.ctx.llm_client.chat(
             planner_user,
             system_prompt=planner_sys,
-            max_tokens=768,
+            max_tokens=1024,
             temperature=0.1,
         )
         plan = parse_orchestrator_plan(
@@ -509,6 +510,26 @@ class Orchestrator:
             agent_mode=agent_mode,
             user_prompt=user_prompt,
         )
+        # Safety retry once if reasoning tokens exhausted planner output -> empty response
+        if not plan.tasks and not (plan.direct_reply or "").strip():
+            _LOG.warning("Stage 1 Planner returned empty reply (finish=%s); retrying concise.", resp.finish_reason)
+            retry_resp = self.ctx.llm_client.chat(
+                planner_user,
+                system_prompt=planner_sys,
+                max_tokens=1536,
+                temperature=0.1,
+            )
+            plan = parse_orchestrator_plan(
+                retry_resp.content,
+                default_monitor=monitor_index,
+                agent_mode=agent_mode,
+                user_prompt=user_prompt,
+            )
+            if not plan.tasks and not (plan.direct_reply or "").strip():
+                return OrchestratorPlan(
+                    ack="",
+                    direct_reply="Maaf Bos, belum ada respons dari model — coba ulangi perintahnya sekali lagi.",
+                )
         # Deterministic short-term memory guard: prevent follow-up from jumping to wrong app (e.g. VS Code!)
         if followup_app and plan.tasks:
             norm_follow = followup_app.lower()
@@ -664,17 +685,49 @@ class Orchestrator:
                 elapsed = time.perf_counter() - t0
                 return OrchestratorResult("", msg, [], elapsed, cancelled=False)
 
-        # 0-token fast-path: window manager (move, snap, tile two windows)
+        # 0-token fast-path: window manager (close, move, snap, tile two windows)
         win_cmd = parse_window_command(user_prompt)
         if win_cmd is not None and agent_mode:
             action, kwargs = win_cmd
-            if action == "tile_two_windows":
+            if action == "close_window":
+                from src.actions.desktop import build_action_preview
+                from src.core.permissions import PermissionTier
+
+                target_app = str(kwargs.get("app_or_title", "")).strip()
+                decision = self.ctx.permissions.evaluate("close_window", {"app_or_title": target_app})
+                if decision.tier == PermissionTier.BLOCKED or not decision.allowed:
+                    self.ctx.memory.record_audit("gui", "close_window", target_app, "BLOCKED", "DENIED", decision.reason)
+                    msg = f"Diblokir: {decision.reason}"
+                    self.ctx.memory.add_interaction("assistant", msg, model=self.ctx.settings.llm_model, elapsed_sec=time.perf_counter() - t0)
+                    return OrchestratorResult("", msg, [], time.perf_counter() - t0, cancelled=False)
+                if decision.needs_confirmation:
+                    preview = build_action_preview(
+                        "close_window", {"app_or_title": target_app}, monitors_provider=self.ctx.monitors_provider
+                    )
+                    if self.ctx.confirm_callback is None or not self.ctx.confirm_callback(preview):
+                        self.ctx.memory.record_audit("gui", "close_window", target_app, "DENIED", "CANCELLED", "Ditolak user.")
+                        msg = f"Menutup {target_app} dibatalkan."
+                        self.ctx.memory.add_interaction("assistant", msg, model=self.ctx.settings.llm_model, elapsed_sec=time.perf_counter() - t0)
+                        return OrchestratorResult("", msg, [], time.perf_counter() - t0, cancelled=False)
+                    c_dec = "CONFIRMED"
+                else:
+                    c_dec = "ALLOWED"
+                self.ctx.emit_progress(f"Menutup {target_app}...")
+                ok, msg = close_window(**kwargs)
+                self.ctx.memory.record_audit("gui", "close_window", target_app, c_dec, "OK" if ok else "ERROR", msg)
+                if ok:
+                    cur_sess = self.ctx.memory.get_session_state()
+                    last_app = str(cur_sess.get("last_opened_app") or "").lower()
+                    if target_app.lower() in last_app or (target_app.lower() == "terminal" and "terminal" in last_app):
+                        self.ctx.memory.set_state("session_state", {})
+            elif action == "tile_two_windows":
                 _, msg = tile_two_windows(**kwargs, monitors_provider=self.ctx.monitors_provider)
             elif action == "move_window_to_monitor":
                 _, msg = move_window_to_monitor(**kwargs, monitors_provider=self.ctx.monitors_provider)
             else:
                 _, msg = snap_window(**kwargs, monitors_provider=self.ctx.monitors_provider)
             elapsed = time.perf_counter() - t0
+            self.ctx.memory.add_interaction("assistant", msg, model=self.ctx.settings.llm_model, elapsed_sec=elapsed)
             return OrchestratorResult("", msg, [], elapsed, cancelled=False)
 
         # 0-token fast-path: volume, media, brightness, battery/RAM status
@@ -708,14 +761,15 @@ class Orchestrator:
             self.on_ack(plan.ack.strip())
 
         if plan.direct_reply is not None and not plan.tasks:
+            reply_text = plan.direct_reply.strip() or "Maaf Bos, belum ada respons dari model — coba ulangi sekali lagi."
             elapsed = time.perf_counter() - t0
             self.ctx.memory.add_interaction(
                 "assistant",
-                plan.direct_reply,
+                reply_text,
                 model=self.ctx.settings.llm_model,
                 elapsed_sec=elapsed,
             )
-            return OrchestratorResult(plan.ack, plan.direct_reply, [], elapsed, cancelled=False)
+            return OrchestratorResult(plan.ack, reply_text, [], elapsed, cancelled=False)
 
         if self.on_plan:
             self.on_plan(plan.tasks)

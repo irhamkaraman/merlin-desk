@@ -462,32 +462,21 @@ class Orchestrator:
 
         active_win = get_active_window_info()
         win_hint = active_win.title if active_win else "-"
-        short_term_ctx = _build_planner_context_block(self.ctx.memory, max_turns=6)
-        act_hint = self.ctx.memory.format_recent_activity_context(limit=3, max_chars=200)
-        mode_hint = (
-            "Mode Aksi AKTIF (boleh app, vision, memory, gui, mcp)."
-            if agent_mode
-            else "Mode Tanya READ-ONLY (hanya boleh vision atau memory, atau jawab langsung lewat 'reply')."
-        )
+        # Keep Stage 1 Planner prompt lean (~220-350 tokens) so SenseNova reasoning finishes fast!
+        short_term_ctx = _build_planner_context_block(self.ctx.memory, max_turns=4)
+        if len(short_term_ctx) > 420:
+            short_term_ctx = short_term_ctx[-420:].lstrip()
+        act_hint = self.ctx.memory.format_recent_activity_context(limit=2, max_chars=160)
+        mode_hint = "Aksi AKTIF." if agent_mode else "READ-ONLY (vision/memory/reply saja)."
 
-        soul = self.ctx.memory.load_soul(max_chars=700)
-        soul_prefix = f"{soul}\n\n" if soul else ""
         planner_sys = (
-            f"{soul_prefix}"
-            "Kamu adalah Merlin, asisten desktop Windows sekelas Jarvis yang sigap, ringkas, dan memanggil user 'Bos'.\n"
-            f"{mode_hint}\n"
-            "Aturan routing WAJIB (ACTION-FIRST & SHORT-TERM MEMORY):\n"
-            "- Perintah mengetik/menulis/mengisi/menjalankan/klik/tekan/buka/fokus/kirim/salin/pindah jendela "
-            "WAJIB diarahkan ke 'gui' (atau 'app' lalu 'gui' dengan depends_on:[0] jika aplikasi belum terbuka). "
-            "DILARANG mengarahkan perintah aksi ke 'vision' saja!\n"
-            "- Jika Bos memberi perintah lanjutan/implisit (misal 'ketikkan ...', 'jalankan ...', 'di sana', 'coba lagi', 'yang tadi', 'lanjutkan'), "
-            "WAJIB gunakan `last_opened_app` / `last_focused_window` dari Session State atau Percakapan Terakhir — "
-            "JANGAN menebak aplikasi lain (seperti VS Code) dari activity_log lama!\n"
-            "- Gunakan 'vision' HANYA jika Bos memang bertanya apa yang sedang tampil di layar.\n"
-            "Keluarkan JSON valid TANPA markdown code fence:\n"
+            f"Router MerlinDesk (panggil user 'Bos'). {mode_hint}\n"
+            "- Aksi (ketik/tulis/jalankan/klik/buka/tutup/fokus/pindah) -> 'gui' atau 'app'+'gui' (depends_on:[0]).\n"
+            "- Perintah lanjutan -> ikuti last_opened_app/Percakapan Terakhir, jangan tebak app lain.\n"
+            "- 'vision' HANYA jika bertanya isi layar.\n"
+            "Balas JSON valid SAJA tanpa markdown:\n"
             '{"ack":"","plan":[{"agent":"app|vision|memory|gui|mcp","task":"...","monitor":1,"depends_on":[]}]}\n'
-            'Atau jika cukup dijawab langsung tanpa tool:\n'
-            '{"ack":"","plan":[],"reply":"jawaban 1-2 kalimat ringkas"}'
+            'Atau langsung: {"ack":"","plan":[],"reply":"1-2 kalimat ringkas"}'
         )
         planner_user = (
             f"Perintah Bos: {user_prompt}\n"
@@ -501,7 +490,7 @@ class Orchestrator:
         resp = self.ctx.llm_client.chat(
             planner_user,
             system_prompt=planner_sys,
-            max_tokens=1024,
+            max_tokens=1536,
             temperature=0.1,
         )
         plan = parse_orchestrator_plan(
@@ -510,13 +499,17 @@ class Orchestrator:
             agent_mode=agent_mode,
             user_prompt=user_prompt,
         )
-        # Safety retry once if reasoning tokens exhausted planner output -> empty response
+        # Safety retry once if reasoning tokens exhausted planner output -> report real reason
         if not plan.tasks and not (plan.direct_reply or "").strip():
-            _LOG.warning("Stage 1 Planner returned empty reply (finish=%s); retrying concise.", resp.finish_reason)
+            _LOG.warning(
+                "Stage 1 Planner returned empty reply (finish=%s, reasoning=%s); retrying with max_tokens=2304.",
+                resp.finish_reason,
+                resp.reasoning_tokens,
+            )
             retry_resp = self.ctx.llm_client.chat(
                 planner_user,
                 system_prompt=planner_sys,
-                max_tokens=1536,
+                max_tokens=2304,
                 temperature=0.1,
             )
             plan = parse_orchestrator_plan(
@@ -526,9 +519,15 @@ class Orchestrator:
                 user_prompt=user_prompt,
             )
             if not plan.tasks and not (plan.direct_reply or "").strip():
+                reason = (
+                    f"finish_reason={retry_resp.finish_reason}, "
+                    f"reasoning_tokens={retry_resp.reasoning_tokens}, "
+                    f"completion_tokens={retry_resp.completion_tokens}"
+                )
+                self.ctx.memory.record_audit("orchestrator", "planner", user_prompt[:80], "EMPTY", "ERROR", reason)
                 return OrchestratorPlan(
                     ack="",
-                    direct_reply="Maaf Bos, belum ada respons dari model — coba ulangi perintahnya sekali lagi.",
+                    direct_reply=f"Respons model kosong setelah retry ({reason}).",
                 )
         # Deterministic short-term memory guard: prevent follow-up from jumping to wrong app (e.g. VS Code!)
         if followup_app and plan.tasks:
@@ -594,7 +593,7 @@ class Orchestrator:
             resp = self.ctx.llm_client.chat(
                 synth_prompt,
                 system_prompt=synth_sys,
-                max_tokens=512,
+                max_tokens=1536,
                 temperature=0.2,
             )
             if resp.content:

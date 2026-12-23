@@ -1882,8 +1882,65 @@ def test_orchestrator_never_returns_silent_empty_reply(tmp_path: Path) -> None:
     orch = Orchestrator(ctx)
     res = orch.run("coba bantu hal abstrak dong", monitor_index=1, agent_mode=True)
     assert res.final_text.strip() != ""
-    assert "belum ada respons" in res.final_text
+    assert "kosong" in res.final_text.lower()
+    assert "finish_reason=length" in res.final_text
     assert mock_llm.chat.call_count == 2  # verified 1x retry happened!
+
+
+def test_llm_client_retries_once_on_empty_length_response() -> None:
+    from types import SimpleNamespace
+
+    from src.core.llm_client import LLMClient
+
+    s = Settings(
+        llm_base_url="https://example.com/v1",
+        llm_api_key="sk-test-placeholder",
+        llm_model="sensenova-6.8-flash-lite",
+        reasoning_effort="minimal",
+    )
+    client = LLMClient(s)
+    seen_calls: list[dict] = []
+
+    def _fake_create(**kwargs):
+        seen_calls.append(kwargs)
+        if len(seen_calls) == 1:
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="", tool_calls=None),
+                        finish_reason="length",
+                    )
+                ],
+                usage=SimpleNamespace(
+                    prompt_tokens=500,
+                    completion_tokens=1536,
+                    total_tokens=2036,
+                    completion_tokens_details=SimpleNamespace(reasoning_tokens=1536),
+                ),
+            )
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Siap Bos, berhasil!", tool_calls=None),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(
+                prompt_tokens=500,
+                completion_tokens=120,
+                total_tokens=620,
+                completion_tokens_details=SimpleNamespace(reasoning_tokens=100),
+            ),
+        )
+
+    client.client.chat.completions.create = _fake_create  # type: ignore[method-assign]
+    res = client.chat("test prompt", max_tokens=512)
+    assert res.content == "Siap Bos, berhasil!"
+    assert len(seen_calls) == 2
+    # Enforced floor >= 1536 on attempt 1, bumped 1.5x (>= 2304) on attempt 2!
+    assert seen_calls[0]["max_tokens"] == 1536
+    assert seen_calls[1]["max_tokens"] >= 2304
+    assert seen_calls[1]["extra_body"]["reasoning_effort"] == "minimal"
 
 
 def test_auto_allow_approves_confirm_but_keeps_blocked_strict() -> None:

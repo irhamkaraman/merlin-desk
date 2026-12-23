@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -12,6 +14,8 @@ from openai import OpenAI
 from src.config import Settings
 from src.core.sentinel import scrub_sensitive_text
 from src.vision.screen import EncodedImage
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -84,14 +88,43 @@ def _parse_tool_calls(message: Any) -> list[ToolCallRequest]:
 class LLMClient:
     """Thin wrapper over OpenAI Python SDK for OpenAI-compatible endpoints."""
 
-    def __init__(self, settings: Settings, *, timeout: float = 60.0) -> None:
+    def __init__(self, settings: Settings, *, timeout: float = 60.0, audit_store: Any = None) -> None:
         self.settings = settings
+        self._audit_store = audit_store
         self.client = OpenAI(
             api_key=settings.llm_api_key,
             base_url=settings.llm_base_url,
             timeout=timeout,
             max_retries=1,
         )
+
+    def set_audit_store(self, store: Any) -> None:
+        self._audit_store = store
+
+    def _log_usage(
+        self,
+        *,
+        finish_reason: str | None,
+        prompt_tokens: int | None,
+        reasoning_tokens: int | None,
+        completion_tokens: int | None,
+        content_len: int,
+        has_tool_calls: bool,
+        elapsed: float,
+        attempt: int,
+        max_tokens: int,
+    ) -> None:
+        msg = (
+            f"[LLM] attempt={attempt} max_tok={max_tokens} finish={finish_reason} "
+            f"prompt={prompt_tokens} reasoning={reasoning_tokens} completion={completion_tokens} "
+            f"content_len={content_len} tool_calls={has_tool_calls} elapsed={elapsed:.2f}s"
+        )
+        print(scrub_sensitive_text(msg), file=sys.stderr, flush=True)
+        if self._audit_store is not None and (content_len == 0 and not has_tool_calls):
+            try:
+                self._audit_store.record_audit("llm", "chat", self.settings.llm_model, "EMPTY", str(finish_reason or "EMPTY"), msg)
+            except Exception as exc:
+                _LOG.warning("Failed to write LLM audit_log: %s", exc)
 
     def list_models(self) -> list[str]:
         """List available model IDs from /v1/models (if supported by endpoint)."""
@@ -116,8 +149,14 @@ class LLMClient:
     ) -> LLMResponse:
         """Send a text, vision, or tool-calling chat completion request."""
         target_model = model or self.settings.llm_model
+        is_vision = encoded_image is not None
         if max_tokens is None:
-            max_tokens = 1536 if encoded_image is not None else 1024
+            max_tokens = 2048 if is_vision else 1536
+        else:
+            # Enforce safe floor so reasoning_tokens never starve text/vision output
+            min_floor = 2048 if is_vision else 1536
+            if max_tokens < min_floor:
+                max_tokens = min_floor
 
         messages: list[dict[str, Any]] = []
         if system_prompt:
@@ -163,32 +202,83 @@ class LLMClient:
         if merged_extra:
             kwargs["extra_body"] = merged_extra
 
-        t0 = time.perf_counter()
-        resp = self.client.chat.completions.create(**kwargs)
-        elapsed = time.perf_counter() - t0
+        last_res: LLMResponse | None = None
+        cur_max_tokens = int(max_tokens)
+        for attempt in (1, 2):
+            kwargs["max_tokens"] = cur_max_tokens
+            if attempt == 2:
+                # Retry with expanded token budget + minimal reasoning effort
+                retry_extra = dict(merged_extra)
+                retry_extra["reasoning_effort"] = "minimal"
+                kwargs["extra_body"] = retry_extra
 
-        choice = resp.choices[0]
-        content = (choice.message.content or "").strip()
-        tool_calls = _parse_tool_calls(choice.message)
-        p_tok, c_tok, r_tok, t_tok = _extract_usage(resp)
-        return LLMResponse(
-            content=content,
-            elapsed_sec=elapsed,
-            model=target_model,
-            tool_calls=tool_calls,
-            prompt_tokens=p_tok,
-            completion_tokens=c_tok,
-            reasoning_tokens=r_tok,
-            total_tokens=t_tok,
-            finish_reason=getattr(choice, "finish_reason", None),
-        )
+            t0 = time.perf_counter()
+            try:
+                resp = self.client.chat.completions.create(**kwargs)
+            except Exception as exc:
+                err_detail = scrub_sensitive_text(f"{type(exc).__name__}: {exc}")
+                print(f"[LLM] ERROR attempt={attempt} max_tok={cur_max_tokens} {err_detail}", file=sys.stderr, flush=True)
+                if self._audit_store is not None:
+                    try:
+                        self._audit_store.record_audit("llm", "chat", target_model, "ERROR", "FAIL", err_detail)
+                    except Exception:
+                        pass
+                raise
+            elapsed = time.perf_counter() - t0
+
+            choice = resp.choices[0]
+            content = (choice.message.content or "").strip()
+            tool_calls = _parse_tool_calls(choice.message)
+            p_tok, c_tok, r_tok, t_tok = _extract_usage(resp)
+            finish_reason = getattr(choice, "finish_reason", None)
+
+            self._log_usage(
+                finish_reason=finish_reason,
+                prompt_tokens=p_tok,
+                reasoning_tokens=r_tok,
+                completion_tokens=c_tok,
+                content_len=len(content),
+                has_tool_calls=bool(tool_calls),
+                elapsed=elapsed,
+                attempt=attempt,
+                max_tokens=cur_max_tokens,
+            )
+
+            last_res = LLMResponse(
+                content=content,
+                elapsed_sec=elapsed,
+                model=target_model,
+                tool_calls=tool_calls,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                reasoning_tokens=r_tok,
+                total_tokens=t_tok,
+                finish_reason=finish_reason,
+            )
+
+            if content or tool_calls:
+                return last_res
+
+            # Empty output without tool_calls -> retry once with 1.5x max_tokens
+            if attempt == 1:
+                bumped = max(int(cur_max_tokens * 1.5), 3072 if is_vision else 2304)
+                cur_max_tokens = min(bumped, 4096)
+                _LOG.warning(
+                    "LLM returned empty content (finish=%s, reasoning=%s); retrying with max_tokens=%d reasoning_effort=minimal",
+                    finish_reason,
+                    r_tok,
+                    cur_max_tokens,
+                )
+
+        assert last_res is not None
+        return last_res
 
     def chat_text(
         self,
         prompt: str,
         *,
         system_prompt: str | None = None,
-        max_tokens: int = 1024,
+        max_tokens: int = 1536,
         temperature: float = 0.2,
     ) -> tuple[str, float]:
         res = self.chat(
@@ -205,7 +295,7 @@ class LLMClient:
         encoded_image: EncodedImage,
         *,
         system_prompt: str | None = None,
-        max_tokens: int = 1536,
+        max_tokens: int = 2048,
         temperature: float = 0.2,
     ) -> tuple[str, float]:
         res = self.chat(

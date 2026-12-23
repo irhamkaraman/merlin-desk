@@ -636,7 +636,7 @@ def run_gui() -> int:
         auto_allow_actions=auto_allow_enabled,
     )
     mcp_client = LazyMCPClient(settings.mcp_config_path, audit_store=memory)
-    llm_client = LLMClient(settings)
+    llm_client = LLMClient(settings, audit_store=memory)
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -1178,7 +1178,7 @@ def run_gui() -> int:
     def _on_api_saved(updates: dict[str, str]) -> None:
         nonlocal settings, llm_client
         settings = load_settings()
-        llm_client = LLMClient(settings)
+        llm_client = LLMClient(settings, audit_store=memory)
 
     def _on_security_saved(updates: dict[str, str]) -> None:
         nonlocal settings

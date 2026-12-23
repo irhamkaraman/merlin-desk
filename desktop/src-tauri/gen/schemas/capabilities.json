@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default MerlinDesk v2 permissions","local":true,"windows":["notch","bubble","control"],"permissions":["core:default","core:window:default","global-shortcut:default"]}}

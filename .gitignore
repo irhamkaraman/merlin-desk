@@ -35,3 +35,8 @@ Desktop.ini
 .DS_Store
 .vscode/
 .idea/
+
+# Tauri v2 desktop build artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/

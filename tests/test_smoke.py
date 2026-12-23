@@ -2136,3 +2136,36 @@ def test_env_update_helper_and_web_panel_api_security(tmp_path: Path) -> None:
     assert "#08101A" in html and "#38BDF8" in html and "snowGrad" in html
     for tab in ("general", "api", "soul", "memory", "security", "today"):
         assert f'id="tab-{tab}"' in html
+
+
+def test_v2_api_server_bearer_and_websocket(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from src.api_server import create_app
+    from src.core.service import MerlinService
+
+    env_f = tmp_path / ".env"
+    env_f.write_text("LLM_MODEL=mock\nLLM_API_KEY=sk-test-placeholder\n", encoding="utf-8")
+    sp = tmp_path / "SOUL.md"
+    sp.write_text("Halo Bos v2", encoding="utf-8")
+    mp = tmp_path / "MEMORY.md"
+    mp.write_text("- Test v2\n", encoding="utf-8")
+    ms = MemoryStore(tmp_path / "v2.db", mp, soul_path=sp)
+    s = Settings(
+        llm_base_url="https://example.com/v1",
+        llm_api_key="sk-test-placeholder",
+        llm_model="mock",
+        memory_db_path=tmp_path / "v2.db",
+        memory_md_path=mp,
+    )
+    app, _ = create_app(token="tok-v2-test", service=MerlinService(settings=s, memory=ms, env_path=env_f))
+    with TestClient(app) as tc:
+        assert tc.get("/api/health").status_code == 200
+        assert tc.get("/api/state").status_code == 401
+        assert tc.get("/api/state", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        assert tc.get("/api/state", headers={"Authorization": "Bearer tok-v2-test"}).status_code == 200
+        assert tc.get("/api/soul", headers={"Authorization": "Bearer tok-v2-test"}).json()["content"] == "Halo Bos v2"
+        with tc.websocket_connect("/ws?token=tok-v2-test") as ws:
+            assert ws.receive_json()["type"] == "hello"
+            ws.send_text("ping")
+            assert ws.receive_json()["type"] == "pong"

@@ -195,7 +195,14 @@ class AppSubAgent:
 
         explicit = str(spec.args.get("target", "")).strip()
         if explicit:
-            display, target = explicit.title(), explicit
+            from src.actions.desktop import _display_name_for_exe
+
+            exe_key = explicit if "." in explicit else f"{explicit}.exe"
+            friendly_from_task, _ = resolve_app_target(spec.task)
+            display = _display_name_for_exe(exe_key)
+            if display.lower() == explicit.lower() and friendly_from_task and friendly_from_task != "Aplikasi":
+                display = friendly_from_task
+            target = explicit
         else:
             display, target = resolve_app_target(spec.task)
 

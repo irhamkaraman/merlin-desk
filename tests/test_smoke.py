@@ -1731,3 +1731,81 @@ def test_bug3_orb_assets_absolute_and_no_draw_arc_spinner() -> None:
     idle_cnt, work_cnt = orb.loaded_frame_counts
     assert idle_cnt >= 24 and work_cnt >= 24
     orb.close()
+
+
+def test_qa_watcher_ignores_all_merlin_windows(tmp_path: Path) -> None:
+    from src.memory.watcher import ActivityWatcher
+    from src.vision.screen import ActiveWindowInfo
+
+    store = MemoryStore(tmp_path / "qa_watch.db", tmp_path / "MEMORY.md")
+    for title in ("MerlinDesk Poni", "MerlinDesk Bubble", "MerlinDesk — Audit Trail"):
+        w = ActivityWatcher(
+            store,
+            window_provider=lambda t=title: ActiveWindowInfo(1, t, "Qt", 123, 0, 0, 100, 30),
+            monitors_provider=lambda: _DUAL_MONITORS,
+            app_name_resolver=lambda pid, fb: "python.exe",
+        )
+        assert w.poll_once() is False
+    assert store.get_recent_activity(limit=10) == []
+
+
+def test_qa_multiturn_bare_type_routes_to_last_terminal(tmp_path: Path) -> None:
+    from src.core.orchestrator import parse_bare_type_command
+
+    assert parse_bare_type_command("ketikkan echo MERLIN_QA_OK", target_app="Windows Terminal") == (
+        "echo MERLIN_QA_OK",
+        True,
+    )
+    assert parse_bare_type_command("ketik halo dunia", target_app="Notepad") == ("halo dunia", False)
+
+    settings = Settings(
+        llm_base_url="https://example.com/v1",
+        llm_api_key="sk-test-placeholder",
+        llm_model="mock-model",
+        memory_db_path=tmp_path / "qa_mt.db",
+        memory_md_path=tmp_path / "MEMORY.md",
+    )
+    memory = MemoryStore(settings.memory_db_path, settings.memory_md_path)
+    pm = PermissionManager(enable_gui_actions=True, require_action_confirm=False)
+    mock_exec = MagicMock()
+    mock_exec.open_app.return_value = "Windows Terminal sudah dibuka (via path)."
+    mock_exec.focus_window.return_value = (True, "Windows PowerShell")
+    mock_exec.type_into_active.return_value = "Teks diketik ke Windows PowerShell (+ Enter)."
+    mock_llm = MagicMock()
+
+    ctx = SubAgentContext(
+        settings=settings,
+        llm_client=mock_llm,
+        memory=memory,
+        permissions=pm,
+        executor=mock_exec,
+    )
+    orch = Orchestrator(ctx)
+
+    # Turn 1: buka terminal
+    r1 = orch.run("buka terminal", monitor_index=1, agent_mode=True)
+    assert r1.results and r1.results[0].ok
+    assert memory.get_session_state().get("last_opened_app") == "Windows Terminal"
+
+    # Turn 2: bare typing command MUST stay on Windows Terminal with press_enter=True (0 LLM calls!)
+    r2 = orch.run("ketikkan echo MERLIN_QA_OK", monitor_index=1, agent_mode=True)
+    assert r2.results and r2.results[0].agent == "gui" and r2.results[0].ok
+    mock_exec.focus_window.assert_called_with("Windows Terminal", cancel_event=orch.cancel_event)
+    mock_exec.type_into_active.assert_called_with(
+        "echo MERLIN_QA_OK", press_enter=True, cancel_event=orch.cancel_event
+    )
+    assert mock_llm.chat.call_count == 0
+
+
+def test_qa_config_paths_always_absolute(monkeypatch, tmp_path: Path) -> None:
+    from src.config import load_settings
+    from src.ui.notch_ui import resolve_orb_asset_paths
+
+    monkeypatch.chdir(tmp_path)
+    s = load_settings()
+    assert s.memory_db_path.is_absolute()
+    assert s.memory_md_path.is_absolute()
+    assert s.mcp_config_path.is_absolute()
+    idle_p, work_p, _ = resolve_orb_asset_paths()
+    assert idle_p is not None and idle_p.is_absolute() and idle_p.exists()
+    assert work_p is not None and work_p.is_absolute() and work_p.exists()

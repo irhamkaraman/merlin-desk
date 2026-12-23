@@ -652,8 +652,8 @@ class AgentLoop:
                                 raw_img, preview.abs_x, preview.abs_y, raw_mon
                             )
                             preview = replace(preview, preview_png=png_bytes)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self._emit_log(f"Preview thumbnail skipped: {type(exc).__name__}: {exc}")
                     self._emit_status("acting", f"Menunggu izin: {preview.summary}")
                     approved = False
                     if self._confirm_callback is not None:

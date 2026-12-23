@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Callable
 
 import psutil
 
+_LOG = logging.getLogger(__name__)
+
 from src.memory.store import MemoryStore
 from src.ui.floating_orb import find_monitor_for_point
 from src.vision.screen import ActiveWindowInfo, MonitorInfo, get_active_window_info, list_monitors
 
-_IGNORED_TITLES: frozenset[str] = frozenset({"MerlinDesk Orb", "MerlinDesk Chat"})
+_IGNORED_TITLES: frozenset[str] = frozenset(
+    {
+        "MerlinDesk Orb",
+        "MerlinDesk Chat",
+        "MerlinDesk Poni",
+        "MerlinDesk Bubble",
+        "MerlinDesk — Audit Trail",
+    }
+)
 
 
 def _resolve_app_name(pid: int, fallback: str = "") -> str:
@@ -106,8 +117,8 @@ class ActivityWatcher:
         if self.retention_days > 0:
             try:
                 self.memory.prune_old_activity(self.retention_days)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("ActivityWatcher prune_old_activity failed: %s", exc)
 
         self._thread = threading.Thread(
             target=self._run_loop,
@@ -120,16 +131,16 @@ class ActivityWatcher:
         # Capture initial active window immediately if enabled
         try:
             self.poll_once()
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("ActivityWatcher initial poll failed: %s", exc)
 
         while not self._stop_event.wait(timeout=self.poll_seconds):
             if not self._enabled:
                 continue
             try:
                 self.poll_once()
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("ActivityWatcher poll failed: %s", exc)
 
     def stop(self, timeout: float = 2.0) -> None:
         """Stop watcher thread cleanly."""

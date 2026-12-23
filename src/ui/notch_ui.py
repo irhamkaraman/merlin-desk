@@ -34,7 +34,6 @@ from PySide6.QtGui import (
     QDropEvent,
     QFont,
     QFontDatabase,
-    QImageReader,
     QLinearGradient,
     QPainter,
     QPainterPath,

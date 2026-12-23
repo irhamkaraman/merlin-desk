@@ -114,7 +114,7 @@ _COMMON_APP_PATHS: dict[str, tuple[str, ...]] = {
 _SAFE_EXE_RE = re.compile(r"^[A-Za-z0-9_.\- ]+$")
 _START_MENU_CACHE: list[tuple[str, str]] | None = None
 _MERLIN_TITLES: frozenset[str] = frozenset(
-    {"MerlinDesk Poni", "MerlinDesk Bubble", "MerlinDesk Orb", "MerlinDesk Chat"}
+    {"MerlinDesk Poni", "MerlinDesk Bubble", "MerlinDesk Orb", "MerlinDesk Chat", "MerlinDesk — Audit Trail"}
 )
 _WINDOW_ALIASES: dict[str, tuple[str, ...]] = {
     "powershell": ("powershell.exe", "pwsh.exe", "windowsterminal.exe", "windows powershell", "powershell", "terminal"),

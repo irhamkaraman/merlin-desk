@@ -12,7 +12,7 @@ from src.core.sentinel import contains_sensitive_data, scrub_sensitive_text
 from src.vision.screen import get_active_window_info
 
 _MERLIN_TITLES: frozenset[str] = frozenset(
-    {"MerlinDesk Poni", "MerlinDesk Bubble", "MerlinDesk Orb", "MerlinDesk Chat"}
+    {"MerlinDesk Poni", "MerlinDesk Bubble", "MerlinDesk Orb", "MerlinDesk Chat", "MerlinDesk — Audit Trail"}
 )
 
 

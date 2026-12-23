@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
+
+_LOG = logging.getLogger(__name__)
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Callable
@@ -345,6 +348,35 @@ def has_implicit_followup(prompt: str) -> bool:
     return bool(_IMPLICIT_FOLLOWUP_RE.search(prompt or ""))
 
 
+_BARE_TYPE_RE = re.compile(
+    r"^\s*(?:tolong\s+|merlin\s+)?(?:ketikkan|ketik|tuliskan|tulis|type|write)\s+"
+    r"(?:kata\s+|teks\s+|perintah\s+)?(.+?)(?:\s+(?:lalu|terus|dan|,)\s*(?:tekan\s+)?enter)?\s*[.!?]*$",
+    re.I,
+)
+_SHELL_CMD_START_RE = re.compile(
+    r"^(?:echo|ls|dir|cd|pwd|cat|type|cls|clear|python|py|pytest|git|npm|node|pip|opencode|ping|tracert|ipconfig|whoami|get-|set-|curl)\b",
+    re.I,
+)
+
+
+def parse_bare_type_command(prompt: str, *, target_app: str = "") -> tuple[str, bool] | None:
+    """Parse follow-up 'ketikkan echo MERLIN_QA_OK' without 'di <app>' -> (text, press_enter)."""
+    raw = (prompt or "").strip()
+    if not raw or parse_type_into_app_command(raw) is not None:
+        return None
+    m = _BARE_TYPE_RE.match(raw)
+    if not m:
+        return None
+    txt = m.group(1).strip().strip('"\'“”`')
+    if not txt:
+        return None
+    press_enter = bool(re.search(r"(?:lalu|terus|dan|,)\s*(?:tekan\s+)?enter\s*[.!?]*$", raw, re.I))
+    if not press_enter and any(k in target_app.lower() for k in ("terminal", "powershell", "pwsh", "cmd", "wt")):
+        if _SHELL_CMD_START_RE.match(txt):
+            press_enter = True
+    return txt, press_enter
+
+
 def _resolve_followup_app_target(user_prompt: str, session_state: dict) -> str | None:
     """Return last_opened_app / last_focused_window when prompt refers implicitly without naming an app."""
     low = (user_prompt or "").lower()
@@ -406,10 +438,29 @@ class Orchestrator:
         if fast is not None:
             return fast
 
-        active_win = get_active_window_info()
-        win_hint = active_win.title if active_win else "-"
         session_state = self.ctx.memory.get_session_state()
         followup_app = _resolve_followup_app_target(user_prompt, session_state)
+
+        # Deterministic follow-up fast-path: Turn 1 'buka terminal' -> Turn 2 'ketikkan echo MERLIN_QA_OK'
+        if agent_mode and followup_app:
+            bare = parse_bare_type_command(user_prompt, target_app=followup_app)
+            if bare is not None:
+                text_to_type, press_enter = bare
+                return OrchestratorPlan(
+                    ack="",
+                    tasks=[
+                        SubAgentTask(
+                            agent="gui",
+                            task=user_prompt.strip(),
+                            monitor=session_state.get("last_monitor") or monitor_index,
+                            args={"app": followup_app, "text": text_to_type, "press_enter": press_enter},
+                        )
+                    ],
+                    fast_path=True,
+                )
+
+        active_win = get_active_window_info()
+        win_hint = active_win.title if active_win else "-"
         short_term_ctx = _build_planner_context_block(self.ctx.memory, max_turns=6)
         act_hint = self.ctx.memory.format_recent_activity_context(limit=3, max_chars=200)
         mode_hint = (
@@ -521,8 +572,8 @@ class Orchestrator:
             )
             if resp.content:
                 return sanitize_reply(resp.content, user_prompt, results)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("Orchestrator _summarize failed: %s", exc)
         joined = " · ".join(r.summary[:120] for r in results if r.agent != "vision" or is_screen_query(user_prompt))
         return sanitize_reply(joined or results[-1].summary, user_prompt, results)
 
@@ -702,8 +753,8 @@ class Orchestrator:
                     cand = (replan_resp.content or "").strip().strip('"\'` .')
                     if cand and len(cand) <= 40 and " " not in cand:
                         retry_target = cand
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOG.warning("Orchestrator app replan failed: %s", exc)
                 if retry_target:
                     retry_task = SubAgentTask(
                         agent="app",

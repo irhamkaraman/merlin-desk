@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import logging
 import os
 import sys
 import threading
 from ctypes import wintypes
+
+_LOG = logging.getLogger(__name__)
 
 import psutil
 
@@ -530,8 +533,8 @@ def run_gui() -> int:
                     capture_fn=capture_monitor if self.companion.allow_vision else None,
                 )
                 self.message_ready.emit(msg)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning("ProactiveWorker failed: %s", exc)
 
     class _OrchestratorWorker(QThread):
         ack_ready = Signal(str)
@@ -617,35 +620,6 @@ def run_gui() -> int:
                 self.finished_ok.emit(res)
             except Exception as exc:
                 self.failed.emit(f"{type(exc).__name__}: {exc}")
-
-    class _ProactiveWorker(QThread):
-        message_ready = Signal(object)  # ProactiveMessage
-
-        def __init__(
-            self,
-            *,
-            companion: ProactiveCompanion,
-            signal: ProactiveSignal,
-            llm_client: LLMClient,
-            memory: MemoryStore,
-        ) -> None:
-            super().__init__()
-            self.companion = companion
-            self.signal = signal
-            self.llm_client = llm_client
-            self.memory = memory
-
-        def run(self) -> None:
-            try:
-                msg = self.companion.generate_message(
-                    self.signal,
-                    llm_client=self.llm_client,
-                    memory=self.memory,
-                    capture_fn=capture_monitor if self.companion.allow_vision else None,
-                )
-                self.message_ready.emit(msg)
-            except Exception:
-                pass
 
     dpi_mode = _STARTUP_DPI_MODE
     instance_guard = SingleInstanceGuard()
@@ -1209,6 +1183,10 @@ def run_gui() -> int:
         w = active_worker["w"]
         if w is not None and w.isRunning():
             w.wait(1500)
+        for aux_holder in (sel_worker, proactive_worker):
+            aw = aux_holder["w"]
+            if aw is not None and aw.isRunning():
+                aw.wait(1200)
         proactive_timer.stop()
         bg_check_timer.stop()
         pomodoro_timer.stop()

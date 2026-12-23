@@ -528,6 +528,7 @@ class DynamicNotch(QWidget):
     open_memory_requested = Signal()
     open_soul_requested = Signal()
     open_audit_requested = Signal()
+    open_settings_requested = Signal()
     open_history_requested = Signal()
     restart_requested = Signal()
     quit_requested = Signal()
@@ -1034,6 +1035,9 @@ class DynamicNotch(QWidget):
 
         audit_act = menu.addAction("Audit Trail")
         audit_act.triggered.connect(self.open_audit_requested.emit)
+
+        settings_act = menu.addAction("Pengaturan...")
+        settings_act.triggered.connect(self.open_settings_requested.emit)
 
         hist_act = menu.addAction("Buka Log / History")
         hist_act.triggered.connect(self.open_history_requested.emit)

@@ -477,12 +477,36 @@ class GuiSubAgent:
                         time.perf_counter() - t0,
                     )
 
-                # Step 2: Real type_into_active
+                # Step 2: Real type_into_active with strict target_hwnd check & 1x refocus fallback
                 self.ctx.emit_progress(f"Mengetik di {display_app}...")
                 self.ctx.permissions.run_before_hooks("type_into_active", {"app": display_app, "text": text_to_type})
-                out = self.ctx.executor.type_into_active(
-                    text_to_type, press_enter=press_enter, cancel_event=cancel_event
-                )
+                raw_hwnd = getattr(self.ctx.executor, "last_focused_hwnd", None)
+                target_hwnd = raw_hwnd if isinstance(raw_hwnd, int) else None
+                try:
+                    out = self.ctx.executor.type_into_active(
+                        text_to_type,
+                        press_enter=press_enter,
+                        target_hwnd=target_hwnd,
+                        refocus_fn=lambda: bool(self.ctx.executor.focus_window(app_name, cancel_event=cancel_event)[0]),
+                        cancel_event=cancel_event,
+                    )
+                except TypeError:
+                    # Backwards compatibility for simple mock executors in unit tests
+                    out = self.ctx.executor.type_into_active(
+                        text_to_type,
+                        press_enter=press_enter,
+                        cancel_event=cancel_event,
+                    )
+                except Exception as exc:
+                    err_msg = f"Gagal mengetik di {display_app}: {exc}"
+                    self.ctx.memory.record_audit("gui", "type_into_active", display_app, gui_dec, "ERROR", str(exc))
+                    return SubAgentResult(
+                        self.name,
+                        spec.task,
+                        False,
+                        err_msg,
+                        time.perf_counter() - t0,
+                    )
                 self.ctx.permissions.run_after_hooks("type_into_active", {"app": display_app, "text": text_to_type}, out)
                 self.ctx.memory.record_audit("gui", "type_into_active", display_app, gui_dec, "OK", text_to_type)
                 self.ctx.memory.update_session_state(

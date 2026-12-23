@@ -718,6 +718,7 @@ class DesktopExecutor:
         self.restore_cursor = restore_cursor
         self.move_threshold_px = move_threshold_px
         self.intervention_delay_sec = intervention_delay_sec
+        self.last_focused_hwnd: int | None = None
 
     def _guard_and_snapshot(self, cancel_event: threading.Event | None) -> tuple[int, int]:
         if cancel_event and cancel_event.is_set():
@@ -893,6 +894,7 @@ class DesktopExecutor:
         if best is None:
             return False, f"Jendela '{app_or_title}' belum terbuka."
 
+        self.last_focused_hwnd = int(best.hwnd)
         rect = (best.left, best.top, best.right, best.bottom)
 
         def _do_focus() -> bool:
@@ -918,6 +920,7 @@ class DesktopExecutor:
         time.sleep(0.12)
         if _do_focus():
             return True, best.title
+        self.last_focused_hwnd = None
         return False, f"Gagal mengarahkan fokus ke '{best.title}' (foreground bukan target)."
 
     def type_into_active(
@@ -926,18 +929,49 @@ class DesktopExecutor:
         *,
         press_enter: bool = False,
         prefer_paste: bool = True,
+        target_hwnd: int | None = None,
+        foreground_hwnd_fn: Callable[[], int] | None = None,
+        refocus_fn: Callable[[], bool] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> str:
-        """Type text reliably via clipboard paste (Ctrl+V / Shift+Insert fallback) into non-Merlin window."""
+        """Type text reliably via clipboard paste with strict target_hwnd foreground verification."""
         if cancel_event and cancel_event.is_set():
             raise ActionCancelledError("Aksi dibatalkan oleh pengguna.")
 
         from src.vision.screen import get_active_window_info
 
-        win = get_active_window_info()
-        if win and win.title.strip() in _MERLIN_TITLES:
-            raise RuntimeError("Target fokus masih jendela MerlinDesk sendiri — pindah fokus dulu.")
+        def _get_fg_hwnd() -> int:
+            if foreground_hwnd_fn is not None:
+                return int(foreground_hwnd_fn())
+            if sys.platform == "win32":
+                return int(ctypes.windll.user32.GetForegroundWindow())
+            return 0
 
+        def _verify_focus_or_retry() -> None:
+            win_check = get_active_window_info()
+            is_merlin = bool(win_check and win_check.title.strip() in _MERLIN_TITLES)
+            hwnd_mismatch = target_hwnd is not None and _get_fg_hwnd() != int(target_hwnd)
+            if not is_merlin and not hwnd_mismatch:
+                return
+            # 1x automatic refocus retry if focus slipped (mouse move / popup / bubble click)
+            if refocus_fn is not None:
+                refocus_fn()
+                time.sleep(0.12)
+            elif target_hwnd is not None and sys.platform == "win32":
+                _bring_hwnd_to_front(int(target_hwnd))
+                time.sleep(0.12)
+
+            win_after = get_active_window_info()
+            if win_after and win_after.title.strip() in _MERLIN_TITLES:
+                raise RuntimeError("Target fokus masih jendela MerlinDesk sendiri — pengetikan dibatalkan.")
+            if target_hwnd is not None and _get_fg_hwnd() != int(target_hwnd):
+                raise RuntimeError(
+                    f"Fokus input hilang (foreground HWND {_get_fg_hwnd()} != target HWND {target_hwnd})."
+                )
+
+        _verify_focus_or_retry()
+
+        win = get_active_window_info()
         win_title = win.title if win else ""
         is_term = _is_terminal_window(win_title, win.class_name if win else "")
 
@@ -950,13 +984,12 @@ class DesktopExecutor:
             try:
                 pyperclip.copy(text)
                 time.sleep(0.03)
-                # Verify foreground is still NOT MerlinDesk right before sending Ctrl+V
-                cur_win = get_active_window_info()
-                if cur_win and cur_win.title.strip() in _MERLIN_TITLES:
-                    raise RuntimeError("Fokus berpindah ke MerlinDesk sebelum paste — dibatalkan.")
+                # Final strict check right before Ctrl+V
+                _verify_focus_or_retry()
                 pyautogui.hotkey("ctrl", "v")
                 time.sleep(0.10)
                 if press_enter:
+                    _verify_focus_or_retry()
                     pyautogui.press("enter")
             finally:
                 if prev_clip is not None:
@@ -966,8 +999,10 @@ class DesktopExecutor:
                     except Exception:
                         pass
         else:
+            _verify_focus_or_retry()
             pyautogui.write(text, interval=0.015)
             if press_enter:
+                _verify_focus_or_retry()
                 pyautogui.press("enter")
 
         after = get_active_window_info()

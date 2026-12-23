@@ -565,6 +565,12 @@ class Orchestrator:
         if len(results) == 1:
             return sanitize_reply(results[0].summary, user_prompt, results)
 
+        # NEVER claim "Beress Bos, sudah selesai!" if ANY sub-agent failed!
+        failed = [r for r in results if not r.ok]
+        if failed:
+            fail_notes = " · ".join(r.summary[:160] for r in failed)
+            return sanitize_reply(f"Ada langkah yang gagal, Bos: {fail_notes}", user_prompt, results)
+
         # Multi-agent synthesis with strict Jarvis anti-leak prompt
         report_lines = [
             f"- [{r.agent}] {'OK' if r.ok else 'GAGAL'}: {r.summary[:220]}"

@@ -86,12 +86,18 @@ class PermissionManager:
         *,
         enable_gui_actions: bool = True,
         require_action_confirm: bool = True,
+        auto_allow_actions: bool = False,
     ) -> None:
-        self.enable_gui_actions = enable_gui_actions
-        self.require_action_confirm = require_action_confirm
+        self.enable_gui_actions = bool(enable_gui_actions)
+        self.require_action_confirm = bool(require_action_confirm)
+        self.auto_allow_actions = bool(auto_allow_actions)
         self._before_hooks: list[BeforeHook] = []
         self._after_hooks: list[AfterHook] = []
         self._mcp_tool_tiers: dict[str, PermissionTier] = {}
+
+    def set_auto_allow(self, enabled: bool) -> None:
+        """Toggle Auto Allow live (BLOCKED Sentinel rules remain strictly enforced)."""
+        self.auto_allow_actions = bool(enabled)
 
     def register_mcp_tool(self, name: str, tier: PermissionTier = PermissionTier.CONFIRM) -> None:
         self._mcp_tool_tiers[name] = tier
@@ -161,16 +167,19 @@ class PermissionManager:
                     needs_confirmation=False,
                     reason="ENABLE_GUI_ACTIONS=false di .env.",
                 )
-            if tool_name == "memory_save" and self.require_action_confirm:
+            needs_confirm = self.require_action_confirm and (not self.auto_allow_actions)
+            if self.auto_allow_actions:
+                reason = "Auto Allow aktif (Sentinel BLOCKED tetap berlaku)."
+            elif tool_name == "memory_save" and needs_confirm:
                 reason = "Simpan fakta ke MEMORY.md memerlukan konfirmasi user."
-            elif tool_name == "memory_forget" and self.require_action_confirm:
+            elif tool_name == "memory_forget" and needs_confirm:
                 reason = "Hapus ingatan dari MEMORY.md & SQLite memerlukan konfirmasi user."
             else:
-                reason = "Aksi GUI memerlukan konfirmasi user." if self.require_action_confirm else "Auto-confirm aktif."
+                reason = "Aksi GUI memerlukan konfirmasi user." if needs_confirm else "Auto-confirm aktif."
             return PermissionDecision(
                 tier=PermissionTier.CONFIRM,
                 allowed=True,
-                needs_confirmation=self.require_action_confirm,
+                needs_confirmation=needs_confirm,
                 reason=reason,
             )
 

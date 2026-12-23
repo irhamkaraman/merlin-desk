@@ -50,6 +50,7 @@ class Settings:
     mcp_config_path: Path = PROJECT_ROOT / "mcp_servers.json"
     enable_gui_actions: bool = True
     require_action_confirm: bool = True
+    auto_allow_actions: bool = False
     kill_switch_hotkey: str = "Ctrl+Alt+Esc"
     max_agent_steps: int = 6
     reasoning_effort: str = "minimal"
@@ -117,6 +118,7 @@ def load_settings(env_path: Path | str | None = None) -> Settings:
         mcp_config_path=mcp_path,
         enable_gui_actions=_parse_bool(os.getenv("ENABLE_GUI_ACTIONS"), True),
         require_action_confirm=_parse_bool(os.getenv("REQUIRE_ACTION_CONFIRM"), True),
+        auto_allow_actions=_parse_bool(os.getenv("AUTO_ALLOW_ACTIONS"), False),
         kill_switch_hotkey=os.getenv("KILL_SWITCH_HOTKEY", "Ctrl+Alt+Esc").strip() or "Ctrl+Alt+Esc",
         max_agent_steps=_parse_int(os.getenv("MAX_AGENT_STEPS"), 6, minimum=1, maximum=20),
         reasoning_effort=os.getenv("REASONING_EFFORT", "minimal").strip(),
@@ -132,3 +134,35 @@ def load_settings(env_path: Path | str | None = None) -> Settings:
         proactive_cooldown_minutes=_parse_int(os.getenv("PROACTIVE_COOLDOWN_MINUTES"), 15, minimum=1, maximum=120),
         proactive_allow_vision=_parse_bool(os.getenv("PROACTIVE_ALLOW_VISION"), False),
     )
+
+
+def update_env_values(updates: dict[str, str], env_path: Path | str | None = None) -> Path:
+    """Safely update key=value pairs in .env while preserving comments and other keys."""
+    target = Path(env_path) if env_path else (PROJECT_ROOT / ".env")
+    if not target.exists():
+        example = PROJECT_ROOT / ".env.example"
+        lines = example.read_text(encoding="utf-8", errors="replace").splitlines() if example.exists() else []
+    else:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+
+    remaining = {str(k).strip(): str(v).replace("\r", "").replace("\n", "") for k, v in updates.items()}
+    new_lines: list[str] = []
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#") or "=" not in ln:
+            new_lines.append(ln)
+            continue
+        key = ln.split("=", 1)[0].strip()
+        if key in remaining:
+            new_lines.append(f"{key}={remaining.pop(key)}")
+        else:
+            new_lines.append(ln)
+
+    for key, val in remaining.items():
+        new_lines.append(f"{key}={val}")
+
+    target.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
+    # Update current process env so subsequent load_settings() sees updated values immediately
+    for k, v in updates.items():
+        os.environ[str(k).strip()] = str(v).replace("\r", "").replace("\n", "")
+    return target

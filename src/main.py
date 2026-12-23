@@ -629,9 +629,11 @@ def run_gui() -> int:
 
     settings = load_settings()
     memory = MemoryStore(settings.memory_db_path, settings.memory_md_path)
+    auto_allow_enabled = bool(memory.get_state("auto_allow_actions", settings.auto_allow_actions))
     permissions = PermissionManager(
         enable_gui_actions=settings.enable_gui_actions,
         require_action_confirm=settings.require_action_confirm,
+        auto_allow_actions=auto_allow_enabled,
     )
     mcp_client = LazyMCPClient(settings.mcp_config_path, audit_store=memory)
     llm_client = LLMClient(settings)
@@ -687,6 +689,8 @@ def run_gui() -> int:
 
     bubble = SpeechBubble()
     audit_viewer = AuditTrailViewer(memory)
+    # Lazy-loaded SettingsWindow: only instantiated when user opens it!
+    settings_win_holder: dict[str, object | None] = {"win": None}
 
     cancel_event = threading.Event()
     active_worker: dict[str, _OrchestratorWorker | None] = {"w": None}
@@ -1167,6 +1171,68 @@ def run_gui() -> int:
         audit_viewer.activateWindow()
         audit_viewer.refresh()
 
+    def _on_auto_allow_toggled(enabled: bool) -> None:
+        permissions.set_auto_allow(enabled)
+        memory.set_state("auto_allow_actions", bool(enabled))
+
+    def _on_api_saved(updates: dict[str, str]) -> None:
+        nonlocal settings, llm_client
+        settings = load_settings()
+        llm_client = LLMClient(settings)
+
+    def _on_security_saved(updates: dict[str, str]) -> None:
+        nonlocal settings
+        settings = load_settings()
+        permissions.enable_gui_actions = settings.enable_gui_actions
+        companion.allow_vision = settings.proactive_allow_vision
+
+    def _get_settings_state() -> dict[str, object]:
+        return {
+            "host_monitor_index": notch.host_monitor_index,
+            "auto_allow_actions": permissions.auto_allow_actions,
+            "autostart_enabled": is_autostart_enabled(),
+            "enable_startup_brief": settings.enable_startup_brief,
+            "watcher_enabled": watcher.enabled,
+            "clipboard_enabled": clipboard_watcher.enabled,
+            "focus_guard_enabled": focus_guard.enabled,
+            "proactive_enabled": companion.enabled,
+            "activity_poll_seconds": settings.activity_poll_seconds,
+            "focus_break_minutes": settings.focus_break_minutes,
+            "proactive_check_interval_sec": settings.proactive_check_interval_sec,
+            "proactive_cooldown_minutes": settings.proactive_cooldown_minutes,
+            "llm_base_url": settings.llm_base_url,
+            "llm_model": settings.llm_model,
+            "llm_api_key": settings.llm_api_key,
+            "reasoning_effort": settings.reasoning_effort,
+            "max_agent_steps": settings.max_agent_steps,
+            "enable_gui_actions": permissions.enable_gui_actions,
+            "proactive_allow_vision": companion.allow_vision,
+        }
+
+    def _on_open_settings() -> None:
+        win = settings_win_holder["win"]
+        if win is None:
+            from src.ui.settings_window import SettingsWindow
+
+            win = SettingsWindow(
+                settings=settings,
+                memory=memory,
+                on_toggle_monitor=notch.move_to_monitor,
+                on_toggle_auto_allow=_on_auto_allow_toggled,
+                on_toggle_autostart=_on_autostart_toggled,
+                on_toggle_watcher=_on_watcher_toggled,
+                on_toggle_clipboard=_on_clipboard_toggled,
+                on_toggle_focus_guard=_on_focus_guard_toggled,
+                on_toggle_proactive=_on_proactive_toggled,
+                on_api_saved=_on_api_saved,
+                on_security_saved=_on_security_saved,
+                state_getter=_get_settings_state,
+            )
+            settings_win_holder["win"] = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
     def _on_open_history() -> None:
         recent = memory.get_recent_activity(limit=6)
         if not recent:
@@ -1196,6 +1262,8 @@ def run_gui() -> int:
         hotkeys.unregister()
         if tray_icon is not None:
             tray_icon.hide()
+        if settings_win_holder["win"] is not None:
+            settings_win_holder["win"].hide()
         audit_viewer.close()
         bubble.close()
         notch.close()
@@ -1216,6 +1284,8 @@ def run_gui() -> int:
         tray_icon = QSystemTrayIcon(_create_tray_icon(), app)
         tray_icon.setToolTip("MerlinDesk Poni")
         tray_menu = QMenu()
+        settings_act = tray_menu.addAction("Pengaturan...")
+        settings_act.triggered.connect(_on_open_settings)
         show_act = tray_menu.addAction("Buka / Tutup Poni")
         show_act.triggered.connect(lambda: notch.collapse() if notch.expanded else notch.expand())
         tray_watcher_act = QAction("Activity Watcher", tray_menu)
@@ -1260,8 +1330,8 @@ def run_gui() -> int:
         quit_act.triggered.connect(_request_quit)
         tray_icon.setContextMenu(tray_menu)
         tray_icon.activated.connect(
-            lambda reason: (notch.collapse() if notch.expanded else notch.expand())
-            if reason == QSystemTrayIcon.ActivationReason.Trigger
+            lambda reason: _on_open_settings()
+            if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick)
             else None
         )
         tray_icon.show()
@@ -1291,6 +1361,7 @@ def run_gui() -> int:
     notch.open_memory_requested.connect(_on_open_memory)
     notch.open_soul_requested.connect(_on_open_soul)
     notch.open_audit_requested.connect(_on_open_audit)
+    notch.open_settings_requested.connect(_on_open_settings)
     notch.open_history_requested.connect(_on_open_history)
     notch.restart_requested.connect(_request_restart)
     notch.quit_requested.connect(_request_quit)

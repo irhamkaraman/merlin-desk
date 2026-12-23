@@ -1791,9 +1791,12 @@ def test_qa_multiturn_bare_type_routes_to_last_terminal(tmp_path: Path) -> None:
     r2 = orch.run("ketikkan echo MERLIN_QA_OK", monitor_index=1, agent_mode=True)
     assert r2.results and r2.results[0].agent == "gui" and r2.results[0].ok
     mock_exec.focus_window.assert_called_with("Windows Terminal", cancel_event=orch.cancel_event)
-    mock_exec.type_into_active.assert_called_with(
-        "echo MERLIN_QA_OK", press_enter=True, cancel_event=orch.cancel_event
-    )
+    assert mock_exec.type_into_active.call_count == 1
+    call_args, call_kwargs = mock_exec.type_into_active.call_args
+    assert call_args == ("echo MERLIN_QA_OK",)
+    assert call_kwargs["press_enter"] is True
+    assert call_kwargs["cancel_event"] is orch.cancel_event
+    assert callable(call_kwargs["refocus_fn"])
     assert mock_llm.chat.call_count == 0
 
 
@@ -1881,3 +1884,153 @@ def test_orchestrator_never_returns_silent_empty_reply(tmp_path: Path) -> None:
     assert res.final_text.strip() != ""
     assert "belum ada respons" in res.final_text
     assert mock_llm.chat.call_count == 2  # verified 1x retry happened!
+
+
+def test_auto_allow_approves_confirm_but_keeps_blocked_strict() -> None:
+    pm = PermissionManager(
+        enable_gui_actions=True,
+        require_action_confirm=True,
+        auto_allow_actions=True,
+    )
+    # CONFIRM tools execute automatically without dialog
+    for tool, args in (
+        ("open_app", {"target": "chrome"}),
+        ("type_into_active", {"text": "echo hi"}),
+        ("close_window", {"app_or_title": "terminal"}),
+        ("memory_save", {"fact": "Bos suka tema salju"}),
+        ("memory_forget", {"topic": "lama"}),
+    ):
+        dec = pm.evaluate(tool, args)
+        assert dec.tier == PermissionTier.CONFIRM
+        assert dec.allowed is True
+        assert dec.needs_confirmation is False
+
+    # BLOCKED dangerous / secret patterns MUST STILL BE BLOCKED even when Auto Allow is ON!
+    for tool, args in (
+        ("run_shell_command", {"command": "rm -rf /"}),
+        ("run_shell_command", {"command": "Format-Volume -DriveLetter C"}),
+        ("run_shell_command", {"command": "del /s /q C:\\temp"}),
+        ("run_shell_command", {"command": "reg delete HKCU\\Software\\Foo"}),
+        ("run_shell_command", {"command": "diskpart"}),
+        ("run_shell_command", {"command": "shutdown /s /t 0"}),
+        ("type_into_active", {"text": "sk-1234567890abcdefghijklmnop"}),
+    ):
+        dec = pm.evaluate(tool, args)
+        assert dec.tier == PermissionTier.BLOCKED
+        assert dec.allowed is False
+
+
+def test_strict_target_hwnd_focus_retry_and_no_false_success(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import pytest
+
+    from src.actions.desktop import DesktopExecutor
+    from src.vision.screen import ActiveWindowInfo
+
+    ex = DesktopExecutor()
+    refocus_calls: list[int] = []
+
+    def _bad_refocus() -> bool:
+        refocus_calls.append(1)
+        return False
+
+    # Target HWND 100 != foreground HWND 999 -> retry refocus once -> STILL mismatch -> raises!
+    with patch(
+        "src.vision.screen.get_active_window_info",
+        return_value=ActiveWindowInfo(999, "Other Window", "Other", 10, 0, 0, 800, 600),
+    ):
+        with pytest.raises(RuntimeError, match="Fokus input hilang"):
+            ex.type_into_active(
+                "echo hello",
+                press_enter=True,
+                target_hwnd=100,
+                foreground_hwnd_fn=lambda: 999,
+                refocus_fn=_bad_refocus,
+            )
+    assert len(refocus_calls) == 1
+
+    # Orchestrator MUST NEVER claim "Beress Bos" when any sub-agent failed!
+    settings = Settings(
+        llm_base_url="https://example.com/v1",
+        llm_api_key="sk-test-placeholder",
+        llm_model="mock-model",
+        memory_db_path=tmp_path / "nofalse.db",
+        memory_md_path=tmp_path / "MEMORY.md",
+    )
+    memory = MemoryStore(settings.memory_db_path, settings.memory_md_path)
+    pm = PermissionManager(enable_gui_actions=True, require_action_confirm=False, auto_allow_actions=True)
+    mock_exec = MagicMock()
+    mock_exec.open_app.return_value = "Windows Terminal sudah dibuka."
+    mock_exec.focus_window.return_value = (True, "Windows PowerShell")
+    mock_exec.last_focused_hwnd = 100
+    mock_exec.type_into_active.side_effect = RuntimeError("Fokus input hilang")
+
+    mock_llm = MagicMock()
+    mock_llm.chat.return_value = LLMResponse(
+        content=json.dumps(
+            {
+                "ack": "",
+                "plan": [
+                    {"agent": "app", "task": "buka terminal", "monitor": 1, "args": {"target": "wt"}},
+                    {
+                        "agent": "gui",
+                        "task": "ketik ls di terminal",
+                        "monitor": 1,
+                        "args": {"app": "terminal", "text": "ls", "press_enter": True},
+                        "depends_on": [0],
+                    },
+                ],
+            }
+        ),
+        elapsed_sec=0.1,
+        model="mock-model",
+    )
+    ctx = SubAgentContext(
+        settings=settings, llm_client=mock_llm, memory=memory, permissions=pm, executor=mock_exec
+    )
+    res = Orchestrator(ctx).run("buka terminal lalu ketik ls", monitor_index=1, agent_mode=True)
+    assert "beress" not in res.final_text.lower()
+    assert "gagal" in res.final_text.lower()
+
+
+def test_env_update_helper_and_settings_window_close_hides_only(tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from src.config import update_env_values
+    from src.ui.settings_window import SettingsWindow
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("# Comment kept\nLLM_MODEL=old-model\nAUTO_ALLOW_ACTIONS=false\n", encoding="utf-8")
+    update_env_values({"LLM_MODEL": "new-model", "AUTO_ALLOW_ACTIONS": "true"}, env_path=env_file)
+    updated = env_file.read_text(encoding="utf-8")
+    assert "# Comment kept" in updated
+    assert "LLM_MODEL=new-model" in updated
+    assert "AUTO_ALLOW_ACTIONS=true" in updated
+
+    soul_p = tmp_path / "SOUL.md"
+    mem_p = tmp_path / "MEMORY.md"
+    soul_p.write_text("Halo Bos", encoding="utf-8")
+    mem_p.write_text("- Fakta 1", encoding="utf-8")
+    store = MemoryStore(tmp_path / "sw.db", mem_p, soul_path=soul_p)
+    s = Settings(
+        llm_base_url="https://example.com/v1",
+        llm_api_key="sk-test-placeholder",
+        llm_model="new-model",
+        memory_db_path=tmp_path / "sw.db",
+        memory_md_path=mem_p,
+        auto_allow_actions=True,
+    )
+
+    _ = QApplication.instance() or QApplication([])
+    win = SettingsWindow(settings=s, memory=store)
+    assert win.soul_editor.toPlainText() == "Halo Bos"
+    assert win.memory_editor.toPlainText() == "- Fakta 1"
+    win.soul_editor.setPlainText("SOUL baru Bos")
+    win._save_soul()
+    assert store.load_soul() == "SOUL baru Bos"
+
+    # closeEvent hides window without destroying/quitting app
+    win.show()
+    win.close()
+    assert win.isVisible() is False

@@ -689,8 +689,8 @@ def run_gui() -> int:
 
     bubble = SpeechBubble()
     audit_viewer = AuditTrailViewer(memory)
-    # Lazy-loaded SettingsWindow: only instantiated when user opens it!
-    settings_win_holder: dict[str, object | None] = {"win": None}
+    # Isolated WebView2 Control Panel subprocess (0 MB idle overhead when closed!)
+    panel_state: dict[str, object] = {"proc": None, "cfg_ver": int(memory.get_state("config_version", 0) or 0)}
 
     cancel_event = threading.Event()
     active_worker: dict[str, _OrchestratorWorker | None] = {"w": None}
@@ -1175,63 +1175,47 @@ def run_gui() -> int:
         permissions.set_auto_allow(enabled)
         memory.set_state("auto_allow_actions", bool(enabled))
 
-    def _on_api_saved(updates: dict[str, str]) -> None:
+    panel_sync_timer = QTimer(app)
+    panel_sync_timer.setInterval(1200)
+
+    def _sync_from_web_panel() -> None:
         nonlocal settings, llm_client
-        settings = load_settings()
-        llm_client = LLMClient(settings, audit_store=memory)
+        ver = int(memory.get_state("config_version", 0) or 0)
+        if ver != panel_state["cfg_ver"]:
+            panel_state["cfg_ver"] = ver
+            settings = load_settings()
+            llm_client = LLMClient(settings, audit_store=memory)
+            permissions.enable_gui_actions = settings.enable_gui_actions
+            _on_auto_allow_toggled(bool(memory.get_state("auto_allow_actions", settings.auto_allow_actions)))
+            new_mon = int(memory.get_state("notch_monitor_index", notch.host_monitor_index) or notch.host_monitor_index)
+            if new_mon != notch.host_monitor_index:
+                notch.move_to_monitor(new_mon)
+            _on_watcher_toggled(bool(memory.get_state("activity_watcher_enabled", settings.enable_activity_watcher)))
+            _on_clipboard_toggled(bool(memory.get_state("clipboard_watcher_enabled", True)))
+            _on_focus_guard_toggled(bool(memory.get_state("focus_guard_enabled", True)))
+            _on_proactive_toggled(bool(memory.get_state("proactive_enabled", settings.enable_proactive_companion)))
+            companion.allow_vision = settings.proactive_allow_vision
+            notch.set_autostart_enabled(is_autostart_enabled())
+            if tray_autostart_act is not None:
+                tray_autostart_act.blockSignals(True)
+                tray_autostart_act.setChecked(is_autostart_enabled())
+                tray_autostart_act.blockSignals(False)
 
-    def _on_security_saved(updates: dict[str, str]) -> None:
-        nonlocal settings
-        settings = load_settings()
-        permissions.enable_gui_actions = settings.enable_gui_actions
-        companion.allow_vision = settings.proactive_allow_vision
+        proc = panel_state["proc"]
+        if proc is None or proc.poll() is not None:
+            panel_state["proc"] = None
+            panel_sync_timer.stop()
 
-    def _get_settings_state() -> dict[str, object]:
-        return {
-            "host_monitor_index": notch.host_monitor_index,
-            "auto_allow_actions": permissions.auto_allow_actions,
-            "autostart_enabled": is_autostart_enabled(),
-            "enable_startup_brief": settings.enable_startup_brief,
-            "watcher_enabled": watcher.enabled,
-            "clipboard_enabled": clipboard_watcher.enabled,
-            "focus_guard_enabled": focus_guard.enabled,
-            "proactive_enabled": companion.enabled,
-            "activity_poll_seconds": settings.activity_poll_seconds,
-            "focus_break_minutes": settings.focus_break_minutes,
-            "proactive_check_interval_sec": settings.proactive_check_interval_sec,
-            "proactive_cooldown_minutes": settings.proactive_cooldown_minutes,
-            "llm_base_url": settings.llm_base_url,
-            "llm_model": settings.llm_model,
-            "llm_api_key": settings.llm_api_key,
-            "reasoning_effort": settings.reasoning_effort,
-            "max_agent_steps": settings.max_agent_steps,
-            "enable_gui_actions": permissions.enable_gui_actions,
-            "proactive_allow_vision": companion.allow_vision,
-        }
+    panel_sync_timer.timeout.connect(_sync_from_web_panel)
 
     def _on_open_settings() -> None:
-        win = settings_win_holder["win"]
-        if win is None:
-            from src.ui.settings_window import SettingsWindow
+        from src.ui.web_panel.server import launch_web_panel
 
-            win = SettingsWindow(
-                settings=settings,
-                memory=memory,
-                on_toggle_monitor=notch.move_to_monitor,
-                on_toggle_auto_allow=_on_auto_allow_toggled,
-                on_toggle_autostart=_on_autostart_toggled,
-                on_toggle_watcher=_on_watcher_toggled,
-                on_toggle_clipboard=_on_clipboard_toggled,
-                on_toggle_focus_guard=_on_focus_guard_toggled,
-                on_toggle_proactive=_on_proactive_toggled,
-                on_api_saved=_on_api_saved,
-                on_security_saved=_on_security_saved,
-                state_getter=_get_settings_state,
-            )
-            settings_win_holder["win"] = win
-        win.show()
-        win.raise_()
-        win.activateWindow()
+        proc = panel_state["proc"]
+        if proc is not None and proc.poll() is None:
+            return  # already open
+        panel_state["proc"] = launch_web_panel()
+        panel_sync_timer.start()
 
     def _on_open_history() -> None:
         recent = memory.get_recent_activity(limit=6)
@@ -1260,10 +1244,15 @@ def run_gui() -> int:
         clipboard_watcher.stop()
         watcher.stop(timeout=2.0)
         hotkeys.unregister()
+        panel_sync_timer.stop()
         if tray_icon is not None:
             tray_icon.hide()
-        if settings_win_holder["win"] is not None:
-            settings_win_holder["win"].hide()
+        proc = panel_state["proc"]
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
         audit_viewer.close()
         bubble.close()
         notch.close()

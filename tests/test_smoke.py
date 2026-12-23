@@ -1284,7 +1284,7 @@ def test_insights_worklog_resume_and_reminders_crud(tmp_path: Path) -> None:
     from datetime import datetime, timedelta, timezone
 
     store = MemoryStore(tmp_path / "ins.db", tmp_path / "MEMORY.md")
-    now = datetime.now(timezone.utc).astimezone().replace(microsecond=0)
+    now = datetime.now(timezone.utc).astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
     today_str = now.strftime("%Y-%m-%d")
 
     t0 = (now - timedelta(minutes=25)).isoformat(timespec="seconds")
@@ -2051,12 +2051,17 @@ def test_strict_target_hwnd_focus_retry_and_no_false_success(tmp_path: Path) -> 
     assert "gagal" in res.final_text.lower()
 
 
-def test_env_update_helper_and_settings_window_close_hides_only(tmp_path: Path) -> None:
-    from PySide6.QtWidgets import QApplication
+def test_env_update_helper_and_web_panel_api_security(tmp_path: Path) -> None:
+    import urllib.error
+    import urllib.request
+
+    import pytest
 
     from src.config import update_env_values
-    from src.ui.settings_window import SettingsWindow
+    from src.core.service import MerlinService
+    from src.ui.web_panel.server import INDEX_HTML_PATH, start_local_server
 
+    # 1. Surgical .env update preserves comments
     env_file = tmp_path / ".env"
     env_file.write_text("# Comment kept\nLLM_MODEL=old-model\nAUTO_ALLOW_ACTIONS=false\n", encoding="utf-8")
     update_env_values({"LLM_MODEL": "new-model", "AUTO_ALLOW_ACTIONS": "true"}, env_path=env_file)
@@ -2065,10 +2070,11 @@ def test_env_update_helper_and_settings_window_close_hides_only(tmp_path: Path) 
     assert "LLM_MODEL=new-model" in updated
     assert "AUTO_ALLOW_ACTIONS=true" in updated
 
+    # 2. Clean MerlinService facade + ephemeral localhost API auth token
     soul_p = tmp_path / "SOUL.md"
     mem_p = tmp_path / "MEMORY.md"
     soul_p.write_text("Halo Bos", encoding="utf-8")
-    mem_p.write_text("- Fakta 1", encoding="utf-8")
+    mem_p.write_text("- Fakta 1\n- Kopi tubruk\n", encoding="utf-8")
     store = MemoryStore(tmp_path / "sw.db", mem_p, soul_path=soul_p)
     s = Settings(
         llm_base_url="https://example.com/v1",
@@ -2078,16 +2084,55 @@ def test_env_update_helper_and_settings_window_close_hides_only(tmp_path: Path) 
         memory_md_path=mem_p,
         auto_allow_actions=True,
     )
+    svc = MerlinService(settings=s, memory=store, env_path=env_file)
+    server, url, token, _ = start_local_server(svc)
+    try:
+        # Missing token -> 401 Unauthorized
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(f"{url}api/state", timeout=3)
+        assert exc_info.value.code == 401
 
-    _ = QApplication.instance() or QApplication([])
-    win = SettingsWindow(settings=s, memory=store)
-    assert win.soul_editor.toPlainText() == "Halo Bos"
-    assert win.memory_editor.toPlainText() == "- Fakta 1"
-    win.soul_editor.setPlainText("SOUL baru Bos")
-    win._save_soul()
-    assert store.load_soul() == "SOUL baru Bos"
+        # Wrong token -> 401 Unauthorized
+        req_bad = urllib.request.Request(f"{url}api/state", headers={"X-Merlin-Token": "wrong"})
+        with pytest.raises(urllib.error.HTTPError) as exc_bad:
+            urllib.request.urlopen(req_bad, timeout=3)
+        assert exc_bad.value.code == 401
 
-    # closeEvent hides window without destroying/quitting app
-    win.show()
-    win.close()
-    assert win.isVisible() is False
+        # Valid token -> 200 GET state & SOUL.md
+        req_ok = urllib.request.Request(f"{url}api/state", headers={"X-Merlin-Token": token})
+        with urllib.request.urlopen(req_ok, timeout=3) as resp:
+            assert resp.status == 200
+            st = json.loads(resp.read().decode("utf-8"))
+            assert st["llm_model"] == "new-model"
+
+        # POST /api/soul updates SOUL.md immediately
+        req_soul = urllib.request.Request(
+            f"{url}api/soul",
+            data=json.dumps({"content": "SOUL web baru Bos"}).encode("utf-8"),
+            headers={"X-Merlin-Token": token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_soul, timeout=3) as resp:
+            assert resp.status == 200
+        assert store.load_soul() == "SOUL web baru Bos"
+
+        # POST /api/forget cleans MEMORY.md via service layer
+        req_fg = urllib.request.Request(
+            f"{url}api/forget",
+            data=json.dumps({"topic": "kopi tubruk"}).encode("utf-8"),
+            headers={"X-Merlin-Token": token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_fg, timeout=3) as resp:
+            fg = json.loads(resp.read().decode("utf-8"))
+            assert fg["ok"] is True and fg["total"] == 1
+        assert "kopi tubruk" not in mem_p.read_text(encoding="utf-8").lower()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # 3. Verify Glacial Snow Web UI HTML contains design tokens, snowflake SVG, and 6 tabs
+    html = INDEX_HTML_PATH.read_text(encoding="utf-8")
+    assert "#08101A" in html and "#38BDF8" in html and "snowGrad" in html
+    for tab in ("general", "api", "soul", "memory", "security", "today"):
+        assert f'id="tab-{tab}"' in html

@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MerlinDesk — Control Center</title>
+<style>
+  :root {
+    --bg: #08101A;
+    --sidebar: #0B1522;
+    --card: rgba(15, 26, 40, 0.88);
+    --card-solid: #0F1A28;
+    --border: rgba(147, 212, 255, 0.14);
+    --border-strong: rgba(125, 211, 252, 0.36);
+    --ice-1: #38BDF8;
+    --ice-2: #7DD3FC;
+    --ice-3: #BAE6FD;
+    --text: #F1F7FE;
+    --muted: #94B0CC;
+    --danger: #FF6B78;
+    --ok: #6EE7B7;
+    --radius: 16px;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background: radial-gradient(circle at 18% 0%, rgba(56, 189, 248, 0.08), transparent 46%),
+                radial-gradient(circle at 88% 100%, rgba(186, 230, 253, 0.05), transparent 44%),
+                var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    font-size: 14.5px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  .shell { display: flex; height: 100vh; }
+
+  /* Sidebar */
+  .sidebar {
+    width: 244px;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    padding: 24px 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    flex-shrink: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 10px 8px;
+  }
+  .brand-title { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
+  .brand-sub { font-size: 12px; color: var(--muted); }
+  .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .nav button {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    padding: 11px 14px;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: background 150ms var(--ease), color 150ms var(--ease), border-color 150ms var(--ease), transform 120ms var(--ease);
+  }
+  .nav button:hover { background: rgba(56, 189, 248, 0.08); color: #E6F4FF; }
+  .nav button.active {
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.22), rgba(186, 230, 253, 0.06));
+    border-color: var(--border-strong);
+    color: #F0F9FF;
+    font-weight: 600;
+  }
+  .nav button svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.85; }
+  .nav button.active svg { opacity: 1; color: var(--ice-2); }
+  .sidebar-foot {
+    padding: 8px 12px 0;
+    font-size: 12px;
+    color: var(--muted);
+    opacity: 0.78;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Main Area */
+  .main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 30px 34px 28px;
+  }
+  .scroll::-webkit-scrollbar { width: 8px; }
+  .scroll::-webkit-scrollbar-thumb { background: rgba(125, 211, 252, 0.22); border-radius: 4px; }
+  .tab { display: none; animation: fadeIn 180ms var(--ease); }
+  .tab.active { display: block; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 6px; }
+  .lead { font-size: 13.5px; color: var(--muted); margin-bottom: 22px; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 24px;
+    margin-bottom: 18px;
+    backdrop-filter: blur(12px);
+  }
+  .card-title { font-size: 15.5px; font-weight: 600; color: #E8F4FF; margin-bottom: 4px; }
+  .card-sub { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+
+  /* Rows & Toggle Switches */
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 12px 0;
+    border-top: 1px solid rgba(147, 212, 255, 0.08);
+  }
+  .row:first-of-type { border-top: none; padding-top: 4px; }
+  .row-label { font-weight: 500; color: var(--text); }
+  .row-desc { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+
+  .switch { position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; cursor: pointer; inset: 0;
+    background: #132235;
+    border: 1px solid rgba(147, 212, 255, 0.24);
+    border-radius: 999px;
+    transition: background 160ms var(--ease), border-color 160ms var(--ease);
+  }
+  .slider:before {
+    content: ""; position: absolute; width: 18px; height: 18px; left: 2px; top: 2px;
+    background: #B9D5EC; border-radius: 50%;
+    transition: transform 160ms var(--ease), background 160ms var(--ease);
+  }
+  .switch input:checked + .slider {
+    background: linear-gradient(135deg, var(--ice-1), var(--ice-2));
+    border-color: var(--ice-3);
+  }
+  .switch input:checked + .slider:before { transform: translateX(20px); background: #061320; }
+
+  /* Inputs */
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; font-weight: 500; }
+  input[type="text"], input[type="password"], input[type="number"], select, textarea {
+    width: 100%;
+    background: #0A131F;
+    color: var(--text);
+    border: 1px solid rgba(147, 212, 255, 0.20);
+    border-radius: 11px;
+    padding: 10px 13px;
+    font: inherit;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease);
+  }
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--ice-2);
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.14);
+  }
+  textarea.editor {
+    min-height: 360px;
+    font-family: "Segoe UI Variable Text", "Cascadia Mono", Consolas, monospace;
+    font-size: 13.5px;
+    line-height: 1.62;
+    resize: vertical;
+  }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .input-group { display: flex; gap: 8px; }
+
+  /* Buttons & Footer */
+  .btn {
+    border-radius: 11px;
+    padding: 9px 18px;
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: all 150ms var(--ease);
+    white-space: nowrap;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--ice-1), var(--ice-3));
+    color: #061320;
+  }
+  .btn-primary:hover { filter: brightness(1.07); transform: translateY(-1px); }
+  .btn-ghost {
+    background: rgba(147, 212, 255, 0.07);
+    color: #D6ECFF;
+    border-color: rgba(147, 212, 255, 0.22);
+  }
+  .btn-ghost:hover { background: rgba(56, 189, 248, 0.16); color: #fff; }
+  .btn-danger {
+    background: rgba(255, 107, 120, 0.14);
+    color: #FFC5CB;
+    border-color: rgba(255, 107, 120, 0.42);
+  }
+  .btn-danger:hover { background: var(--danger); color: #19090B; }
+  .btn:disabled { opacity: 0.55; cursor: wait; }
+
+  .action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 34px;
+    background: var(--sidebar);
+    border-top: 1px solid var(--border);
+  }
+  .toast { font-size: 13px; color: var(--ice-2); min-height: 20px; }
+  .toast.err { color: var(--danger); }
+  .toast.ok { color: var(--ok); }
+
+  /* Tables & Timeline */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--ice-2); font-weight: 600; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  td { padding: 9px 10px; border-bottom: 1px solid rgba(147, 212, 255, 0.07); color: #DCEBFA; vertical-align: top; }
+  .pill {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    background: rgba(56, 189, 248, 0.15); color: var(--ice-2);
+  }
+  .pill.block, .pill.err { background: rgba(255, 107, 120, 0.16); color: #FFB3BA; }
+  .kbd {
+    font-family: Consolas, monospace; font-size: 12.5px; padding: 3px 8px;
+    background: #0A131F; border: 1px solid rgba(147, 212, 255, 0.24); border-radius: 7px; color: var(--ice-3);
+  }
+  .timeline-item {
+    display: flex; gap: 12px; padding: 9px 0; border-bottom: 1px solid rgba(147, 212, 255, 0.07);
+    font-size: 13px;
+  }
+  .timeline-time { color: var(--ice-2); font-family: Consolas, monospace; font-size: 12px; min-width: 46px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+        <defs>
+          <linearGradient id="snowGrad" x1="0" y1="0" x2="28" y2="28">
+            <stop offset="0%" stop-color="#38BDF8"/>
+            <stop offset="55%" stop-color="#7DD3FC"/>
+            <stop offset="100%" stop-color="#E0F2FE"/>
+          </linearGradient>
+        </defs>
+        <g stroke="url(#snowGrad)" stroke-width="1.65" stroke-linecap="round">
+          <line x1="14" y1="2.5" x2="14" y2="25.5"/>
+          <line x1="4" y1="8.2" x2="24" y2="19.8"/>
+          <line x1="24" y1="8.2" x2="4" y2="19.8"/>
+          <polyline points="11.2,5.6 14,8.2 16.8,5.6"/>
+          <polyline points="11.2,22.4 14,19.8 16.8,22.4"/>
+          <polyline points="6.2,11.6 9.5,11.4 8.2,8.4"/>
+          <polyline points="21.8,16.4 18.5,16.6 19.8,19.6"/>
+          <polyline points="19.8,8.4 18.5,11.4 21.8,11.6"/>
+          <polyline points="8.2,19.6 9.5,16.6 6.2,16.4"/>
+        </g>
+      </svg>
+      <div>
+        <div class="brand-title">MerlinDesk</div>
+        <div class="brand-sub">Control Center</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="active" data-tab="general">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        Umum
+      </button>
+      <button data-tab="api">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        API & Model
+      </button>
+      <button data-tab="soul">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 21c4.5-3.2 8-7.1 8-11.5A4.5 4.5 0 0 0 12 6.6 4.5 4.5 0 0 0 4 9.5C4 13.9 7.5 17.8 12 21z"/></svg>
+        SOUL.md
+      </button>
+      <button data-tab="memory">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        MEMORY.md
+      </button>
+      <button data-tab="security">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        Keamanan & Pintasan
+      </button>
+      <button data-tab="today">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+        Today & Audit
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">Snow Edition · WebView2</div>
+  </aside>
+
+  <main class="main">
+    <div class="scroll">
+      <!-- Tab: Umum -->
+      <section class="tab active" id="tab-general">
+        <h1>Pengaturan Umum</h1>
+        <p class="lead">Atur monitor Poni, mode eksekusi otomatis, dan modul pengamat latar belakang.</p>
+
+        <div class="card">
+          <div class="card-title">Layar & Eksekusi</div>
+          <div class="card-sub">Perubahan langsung tersimpan ke SQLite & .env lokal.</div>
+          <div class="field">
+            <label for="host_monitor_index">Monitor Poni</label>
+            <select id="host_monitor_index"></select>
+          </div>
+          <div class="row">
+            <div>
+              <div class="row-label">Auto Allow</div>
+              <div class="row-desc">Jalankan aksi CONFIRM otomatis tanpa klik Izinkan. Aturan BLOCKED Sentinel tetap aktif.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="auto_allow_actions"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <div class="row-label">Auto-Start Windows</div>
+              <div class="row-desc">Jalan diam-diam di background via pythonw.exe saat login.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="autostart_enabled"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <div class="row-label">Startup Brief</div>
+              <div class="row-desc">Tampilkan ringkasan singkat aktivitas terakhir saat MerlinDesk mulai.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="enable_startup_brief"><span class="slider"></span></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Pengamat & Companion</div>
+          <div class="card-sub">Semua watcher dirancang hemat RAM dan 0 screenshot saat idle.</div>
+          <div class="row">
+            <div><div class="row-label">Activity Watcher</div><div class="row-desc">Catat perpindahan jendela aktif ke SQLite FTS5.</div></div>
+            <label class="switch"><input type="checkbox" id="watcher_enabled"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Clipboard Error Watcher</div><div class="row-desc">Pulse lembut saat menyalin error (secret/OTP selalu difilter).</div></div>
+            <label class="switch"><input type="checkbox" id="clipboard_enabled"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Focus & Eye-Care Guard</div><div class="row-desc">Pengingat istirahat sopan dengan cooldown.</div></div>
+            <label class="switch"><input type="checkbox" id="focus_guard_enabled"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">Proactive Ambient Companion</div><div class="row-desc">Sapaan kontekstual ringan (nonaktif saat rapat/login/bank).</div></div>
+            <label class="switch"><input type="checkbox" id="proactive_enabled"><span class="slider"></span></label>
+          </div>
+          <div class="grid-2" style="margin-top:16px">
+            <div class="field"><label>Interval Activity Watcher (detik)</label><input type="number" id="activity_poll_seconds" min="2" max="300"></div>
+            <div class="field"><label>Target Istirahat Fokus (menit)</label><input type="number" id="focus_break_minutes" min="5" max="240"></div>
+            <div class="field"><label>Interval Cek Proaktif (detik)</label><input type="number" id="proactive_check_interval_sec" min="15" max="900"></div>
+            <div class="field"><label>Cooldown Proaktif (menit)</label><input type="number" id="proactive_cooldown_minutes" min="1" max="120"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: API & Model -->
+      <section class="tab" id="tab-api">
+        <h1>API & Model</h1>
+        <p class="lead">Endpoint OpenAI-compatible untuk otak teks, vision, dan tool calling MerlinDesk.</p>
+        <div class="card">
+          <div class="card-title">Koneksi Model</div>
+          <div class="card-sub">API key disimpan hanya di .env lokal dan disensor dari seluruh log.</div>
+          <div class="field"><label>LLM_BASE_URL</label><input type="text" id="llm_base_url" placeholder="https://token.sensenova.ai/v1"></div>
+          <div class="grid-2">
+            <div class="field"><label>LLM_MODEL</label><input type="text" id="llm_model"></div>
+            <div class="field">
+              <label>REASONING_EFFORT</label>
+              <select id="reasoning_effort">
+                <option value="minimal">minimal</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="">(default)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field"><label>MAX_AGENT_STEPS</label><input type="number" id="max_agent_steps" min="1" max="20"></div>
+          <div class="field">
+            <label>LLM_API_KEY</label>
+            <div class="input-group">
+              <input type="password" id="llm_api_key" placeholder="sk-...">
+              <button class="btn btn-ghost" type="button" id="toggleKeyBtn">Lihat</button>
+            </div>
+          </div>
+          <div style="display:flex; gap:10px; margin-top:8px;">
+            <button class="btn btn-ghost" type="button" id="testApiBtn">Test Koneksi API</button>
+            <span id="apiTestBadge" class="toast" style="align-self:center"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: SOUL.md -->
+      <section class="tab" id="tab-soul">
+        <h1>SOUL.md</h1>
+        <p class="lead">Kepribadian, sapaan, dan aturan gaya bahasa Merlin — langsung aktif tanpa restart.</p>
+        <div class="card">
+          <textarea id="soul_editor" class="editor" spellcheck="false"></textarea>
+          <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+            <button class="btn btn-ghost" type="button" onclick="openFile('soul')">Buka di Editor</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: MEMORY.md -->
+      <section class="tab" id="tab-memory">
+        <h1>MEMORY.md</h1>
+        <p class="lead">Fakta jangka panjang lintas sesi. Bisa ditambah manual atau dihapus lewat memory_forget.</p>
+        <div class="card">
+          <textarea id="memory_editor" class="editor" spellcheck="false" style="min-height:280px"></textarea>
+          <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+            <button class="btn btn-ghost" type="button" onclick="openFile('memory')">Buka di Editor</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">Lupakan Topik (memory_forget)</div>
+          <div class="card-sub">Menghapus baris cocok dari MEMORY.md serta SQLite interactions, activity_log, dan reminders.</div>
+          <div class="input-group">
+            <input type="text" id="forgetInput" placeholder="Contoh: proyek lama, kopi tubruk...">
+            <button class="btn btn-danger" type="button" id="forgetBtn">Lupakan</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Keamanan & Pintasan -->
+      <section class="tab" id="tab-security">
+        <h1>Keamanan & Pintasan</h1>
+        <p class="lead">Perlindungan Sentinel berlapis dan kontrol pintasan global Windows.</p>
+        <div class="card">
+          <div class="card-title">Sentinel & Izin Aksi</div>
+          <div class="card-sub">Aksi BLOCKED (API key, JWT, OTP, rm -rf, Format-Volume, del /s, reg delete, diskpart, shutdown) selalu ditolak walau Auto Allow ON.</div>
+          <div class="row">
+            <div><div class="row-label">Auto Allow (CONFIRM otomatis)</div><div class="row-desc">Sinkron dengan tab Umum.</div></div>
+            <label class="switch"><input type="checkbox" id="sec_auto_allow"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">ENABLE_GUI_ACTIONS</div><div class="row-desc">Izinkan klik, ketik, buka, dan tutup jendela.</div></div>
+            <label class="switch"><input type="checkbox" id="enable_gui_actions"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div><div class="row-label">PROACTIVE_ALLOW_VISION</div><div class="row-desc">Izinkan screenshot ringan saat sapaan proaktif.</div></div>
+            <label class="switch"><input type="checkbox" id="proactive_allow_vision"><span class="slider"></span></label>
+          </div>
+          <div style="display:flex; justify-content:flex-end; margin-top:12px;">
+            <button class="btn btn-ghost" type="button" onclick="openFile('mcp')">Buka mcp_servers.json</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">Pintasan Global</div>
+          <table style="margin-top:10px">
+            <thead><tr><th style="width:180px">Pintasan</th><th>Fungsi</th></tr></thead>
+            <tbody id="shortcutsBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: Today & Audit -->
+      <section class="tab" id="tab-today">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
+          <div>
+            <h1>Today & Audit</h1>
+            <p class="lead" style="margin-bottom:0">Ringkasan worklog hari ini, pengingat aktif, dan log Sentinel yang disensor.</p>
+          </div>
+          <button class="btn btn-ghost" type="button" id="refreshTodayBtn">Refresh</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Worklog & Pengingat</div>
+            <div id="worklogSummary" class="card-sub" style="margin-top:6px; color:#DCEBFA">-</div>
+            <div id="remindersList"></div>
+          </div>
+          <div class="card">
+            <div class="card-title">Timeline Aktivitas Terbaru</div>
+            <div id="activityTimeline" style="max-height:220px; overflow-y:auto; margin-top:8px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Audit Trail (Sentinel-scrubbed)</div>
+          <div style="overflow-x:auto; margin-top:10px;">
+            <table>
+              <thead><tr><th>Waktu</th><th>Agent</th><th>Tool</th><th>Decision</th><th>Detail</th></tr></thead>
+              <tbody id="auditBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="action-bar">
+      <div class="toast" id="toast"></div>
+      <div style="display:flex; gap:10px;">
+        <button class="btn btn-primary" type="button" id="saveBtn">Simpan & Terapkan</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+const TOKEN = "__MERLIN_TOKEN__";
+let currentTab = "general";
+
+async function api(path, method = "GET", body = null) {
+  const opts = { method, headers: { "X-Merlin-Token": TOKEN } };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  return await res.json();
+}
+
+function setToast(msg, kind = "") {
+  const el = document.getElementById("toast");
+  el.textContent = msg || "";
+  el.className = "toast" + (kind ? " " + kind : "");
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+
+async function loadState() {
+  const st = await api("/api/state");
+  const monSel = document.getElementById("host_monitor_index");
+  monSel.innerHTML = (st.monitors || [{index:1, label:"Monitor 1 (Primary)"}])
+    .map(m => `<option value="${m.index}">${esc(m.label)}</option>`).join("");
+  monSel.value = String(st.host_monitor_index || 1);
+
+  document.getElementById("auto_allow_actions").checked = !!st.auto_allow_actions;
+  document.getElementById("sec_auto_allow").checked = !!st.auto_allow_actions;
+  document.getElementById("autostart_enabled").checked = !!st.autostart_enabled;
+  document.getElementById("enable_startup_brief").checked = !!st.enable_startup_brief;
+  document.getElementById("watcher_enabled").checked = !!st.watcher_enabled;
+  document.getElementById("clipboard_enabled").checked = !!st.clipboard_enabled;
+  document.getElementById("focus_guard_enabled").checked = !!st.focus_guard_enabled;
+  document.getElementById("proactive_enabled").checked = !!st.proactive_enabled;
+  document.getElementById("activity_poll_seconds").value = st.activity_poll_seconds;
+  document.getElementById("focus_break_minutes").value = st.focus_break_minutes;
+  document.getElementById("proactive_check_interval_sec").value = st.proactive_check_interval_sec;
+  document.getElementById("proactive_cooldown_minutes").value = st.proactive_cooldown_minutes;
+  document.getElementById("enable_gui_actions").checked = !!st.enable_gui_actions;
+  document.getElementById("proactive_allow_vision").checked = !!st.proactive_allow_vision;
+
+  document.getElementById("llm_base_url").value = st.llm_base_url || "";
+  document.getElementById("llm_model").value = st.llm_model || "";
+  document.getElementById("reasoning_effort").value = st.reasoning_effort ?? "minimal";
+  document.getElementById("max_agent_steps").value = st.max_agent_steps || 6;
+  document.getElementById("llm_api_key").value = st.llm_api_key || "";
+
+  document.getElementById("shortcutsBody").innerHTML = (st.shortcuts || [])
+    .map(s => `<tr><td><span class="kbd">${esc(s.keys)}</span></td><td>${esc(s.desc)}</td></tr>`).join("");
+}
+
+async function loadDocs() {
+  const [soul, mem] = await Promise.all([api("/api/soul"), api("/api/memory")]);
+  document.getElementById("soul_editor").value = soul.content || "";
+  document.getElementById("memory_editor").value = mem.content || "";
+}
+
+async function loadToday() {
+  const d = await api("/api/today");
+  document.getElementById("worklogSummary").textContent = d.worklog_summary || "-";
+  const remEl = document.getElementById("remindersList");
+  if ((d.reminders || []).length === 0) {
+    remEl.innerHTML = `<div class="row-desc">Tidak ada pengingat aktif.</div>`;
+  } else {
+    remEl.innerHTML = d.reminders.map(r =>
+      `<div class="timeline-item"><span class="timeline-time">${esc(r.due_at)}</span><span>${esc(r.text)}</span></div>`
+    ).join("");
+  }
+  const actEl = document.getElementById("activityTimeline");
+  actEl.innerHTML = (d.recent_activity || []).map(a =>
+    `<div class="timeline-item"><span class="timeline-time">${esc(a.time)}</span><span><strong>${esc(a.app)}</strong> · M${a.monitor}<br><span class="row-desc">${esc(a.title)}</span></span></div>`
+  ).join("") || `<div class="row-desc">Belum ada aktivitas tercatat.</div>`;
+
+  document.getElementById("auditBody").innerHTML = (d.audit_log || []).map(a => {
+    const cls = (a.decision === "BLOCKED" || a.status === "ERROR" || a.decision === "EMPTY") ? "pill block" : "pill";
+    return `<tr><td style="font-family:Consolas,monospace;color:#94B0CC">${esc(a.time)}</td><td>${esc(a.agent)}</td><td>${esc(a.tool)}</td><td><span class="${cls}">${esc(a.decision)}/${esc(a.status)}</span></td><td style="color:#B9D2EA">${esc(a.detail)}</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="row-desc">Belum ada catatan audit.</td></tr>`;
+}
+
+async function openFile(kind) {
+  const res = await api("/api/open-file", "POST", { kind });
+  setToast(res.message, res.ok ? "ok" : "err");
+}
+
+document.querySelectorAll("#nav button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#nav button").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+    btn.classList.add("active");
+    currentTab = btn.dataset.tab;
+    document.getElementById("tab-" + currentTab).classList.add("active");
+    document.getElementById("saveBtn").style.display = currentTab === "today" ? "none" : "inline-block";
+    setToast("");
+    if (currentTab === "today") loadToday();
+  });
+});
+
+document.getElementById("auto_allow_actions").addEventListener("change", e => {
+  document.getElementById("sec_auto_allow").checked = e.target.checked;
+});
+document.getElementById("sec_auto_allow").addEventListener("change", e => {
+  document.getElementById("auto_allow_actions").checked = e.target.checked;
+});
+
+document.getElementById("toggleKeyBtn").addEventListener("click", e => {
+  const inp = document.getElementById("llm_api_key");
+  const show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  e.target.textContent = show ? "Sembunyi" : "Lihat";
+});
+
+document.getElementById("testApiBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("testApiBtn");
+  const badge = document.getElementById("apiTestBadge");
+  btn.disabled = true;
+  badge.className = "toast";
+  badge.textContent = "Menguji koneksi API...";
+  const res = await api("/api/test-api", "POST", {
+    llm_base_url: document.getElementById("llm_base_url").value,
+    llm_model: document.getElementById("llm_model").value,
+    llm_api_key: document.getElementById("llm_api_key").value,
+    reasoning_effort: document.getElementById("reasoning_effort").value,
+  });
+  badge.className = "toast " + (res.ok ? "ok" : "err");
+  badge.textContent = res.message;
+  btn.disabled = false;
+});
+
+document.getElementById("forgetBtn").addEventListener("click", async () => {
+  const topic = document.getElementById("forgetInput").value.trim();
+  if (!topic) return;
+  const res = await api("/api/forget", "POST", { topic });
+  setToast(res.message, res.ok ? "ok" : "err");
+  if (res.ok) {
+    document.getElementById("memory_editor").value = res.memory_md || "";
+    document.getElementById("forgetInput").value = "";
+  }
+});
+
+document.getElementById("refreshTodayBtn").addEventListener("click", loadToday);
+
+document.getElementById("saveBtn").addEventListener("click", async () => {
+  let res = { ok: false, message: "" };
+  if (currentTab === "general") {
+    res = await api("/api/general", "POST", {
+      host_monitor_index: Number(document.getElementById("host_monitor_index").value),
+      auto_allow_actions: document.getElementById("auto_allow_actions").checked,
+      autostart_enabled: document.getElementById("autostart_enabled").checked,
+      enable_startup_brief: document.getElementById("enable_startup_brief").checked,
+      watcher_enabled: document.getElementById("watcher_enabled").checked,
+      clipboard_enabled: document.getElementById("clipboard_enabled").checked,
+      focus_guard_enabled: document.getElementById("focus_guard_enabled").checked,
+      proactive_enabled: document.getElementById("proactive_enabled").checked,
+      activity_poll_seconds: Number(document.getElementById("activity_poll_seconds").value),
+      focus_break_minutes: Number(document.getElementById("focus_break_minutes").value),
+      proactive_check_interval_sec: Number(document.getElementById("proactive_check_interval_sec").value),
+      proactive_cooldown_minutes: Number(document.getElementById("proactive_cooldown_minutes").value),
+    });
+  } else if (currentTab === "api") {
+    res = await api("/api/api", "POST", {
+      llm_base_url: document.getElementById("llm_base_url").value,
+      llm_model: document.getElementById("llm_model").value,
+      reasoning_effort: document.getElementById("reasoning_effort").value,
+      max_agent_steps: Number(document.getElementById("max_agent_steps").value),
+      llm_api_key: document.getElementById("llm_api_key").value,
+    });
+  } else if (currentTab === "soul") {
+    res = await api("/api/soul", "POST", { content: document.getElementById("soul_editor").value });
+  } else if (currentTab === "memory") {
+    res = await api("/api/memory", "POST", { content: document.getElementById("memory_editor").value });
+  } else if (currentTab === "security") {
+    res = await api("/api/security", "POST", {
+      auto_allow_actions: document.getElementById("sec_auto_allow").checked,
+      enable_gui_actions: document.getElementById("enable_gui_actions").checked,
+      proactive_allow_vision: document.getElementById("proactive_allow_vision").checked,
+    });
+  }
+  setToast(res.message, res.ok ? "ok" : "err");
+});
+
+Promise.all([loadState(), loadDocs()]).then(() => setToast("Siap.")).catch(e => setToast("Error memuat data: " + e, "err"));
+</script>
+</body>
+</html>

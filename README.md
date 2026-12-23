@@ -4,6 +4,10 @@ Lightweight, dual-monitor-aware floating **Dynamic Island** AI assistant for Win
 
 ## Features
 
+- **Modern WebView2 Glacial Snow Control Center (`src/ui/web_panel/` + `pywebview`):**
+  - Opened from System Tray left/double-click or Poni right-click → **Pengaturan...**.
+  - Runs as an **isolated subprocess** using Windows 11 built-in **Edge WebView2** + ephemeral `127.0.0.1` token-authenticated API (**0 MB overhead when closed!**).
+  - Powered by the Tauri-ready **`src/core/service.py` (`MerlinService`)** facade covering 6 tabs: **Umum** (including `Auto Allow` & `Auto-Start`), **API & Model**, **SOUL.md**, **MEMORY.md** (+ `memory_forget`), **Keamanan & Pintasan**, and **Today & Audit** (2-column timeline).
 - **Minimalist Dynamic Island / Poni (`PySide6-Essentials`):**
   - Top-center obsidian glass capsule (`96×30` idle, `122×30` working, `440×46` expanded) with zero status text inside the notch.
   - **Optical Prismatic Glass Orb** pre-rendered from the Siri Sheet concept (`assets/orb/orb_idle.webp`, `orb_working.webp`, supports `custom_orb.gif`/`.webp` drop-in override) + 4 micro equalizer bars + morphing Send/Stop icon button.
